@@ -1,17 +1,21 @@
-// MERGE-1: the Merging Bracket Formula.
+// MERGE-2: the Merging Bracket Formula, round two.
 //
 // One value model scores every pre-token protocol. Each factor is a bracket (a clamp between a
 // floor and a cap) and the factors are merged by multiplication, so no protocol name is ever
 // special-cased:
 //
-//   implied = TVL x multiple x growth x maturity x chains x quality x mirror
+//   implied = TVL x multiple x growth x maturity x chains x quality x mirror x odds x scope
 //
 // multiple is calibrated, not guessed: it is the median market-cap-to-TVL ratio of the snapshot's
 // own protocols that already trade a token, per category when the category has enough of them and
 // otherwise overall, then bracketed. growth is the seven-day change, bracketed and damped.
-// maturity is how long the protocol has run with no token, saturating. chains rewards a protocol
-// that counts TVL on more than one chain. quality discounts a row whose figures are missing, and
-// mirror discounts a name that marks a version or a wrapped or staked product.
+// maturity is how long the protocol has run with no token, saturating; a protocol with no listing
+// date gets the floor, not the median. chains rewards a protocol that counts TVL on more than one
+// chain. quality discounts a row whose figures are missing. mirror discounts a name that marks a
+// version or a wrapped or staked product. odds is the snapshot's own base rate that a protocol of
+// this TVL records a token: live / (live + pre) in its TVL band, smoothed. scope discounts a row
+// the house's own rule sets aside (a CEX, a bridge, a liquid staking product), because an exchange
+// is not a launch to farm.
 //
 // Every coefficient can be ablated: the board is rebuilt with that one coefficient at its neutral
 // value and the shift it causes is measured, so the page can say which coefficients carry the
@@ -38,7 +42,7 @@ export interface Snapshot {
   protocols: SnapshotProtocol[];
 }
 
-export const MODEL_VERSION = 'MERGE-1';
+export const MODEL_VERSION = 'MERGE-2';
 
 // ---------------------------------------------------------------- coefficients
 
@@ -56,7 +60,7 @@ export interface Coefficients {
   growth_floor: number;
   /** Cap of the growth bracket, in percent. */
   growth_cap: number;
-  /** Maturity of a protocol listed today. */
+  /** Maturity of a protocol listed today or with no listing date. */
   maturity_floor: number;
   /** Days after which maturity stops growing. */
   maturity_days: number;
@@ -70,6 +74,12 @@ export interface Coefficients {
   spin_w: number;
   /** Significant digits the board keeps. */
   sig_digits: number;
+  /** How much of the token odds applies: 0 is no weight, 1 is the full base rate. */
+  odds_w: number;
+  /** Scope of a CEX row. */
+  scope_cex: number;
+  /** Scope of a bridge or liquid staking row. */
+  scope_wrap: number;
 }
 
 export const MERGE: Coefficients = {
@@ -83,9 +93,12 @@ export const MERGE: Coefficients = {
   maturity_days: 1095,
   chain_w: 0.04,
   chain_cap: 5,
-  quality_step: 0.06,
+  quality_step: 0.15,
   spin_w: 0.85,
   sig_digits: 3,
+  odds_w: 0.85,
+  scope_cex: 0.02,
+  scope_wrap: 0.06,
 };
 
 /** Each coefficient's neutral value: the value at which it changes nothing. */
@@ -103,6 +116,9 @@ export const NEUTRAL: Coefficients = {
   quality_step: 0,
   spin_w: 1,
   sig_digits: 15,
+  odds_w: 0,
+  scope_cex: 1,
+  scope_wrap: 1,
 };
 
 export interface CoefficientInfo {
@@ -113,7 +129,7 @@ export interface CoefficientInfo {
   what: string;
 }
 
-/** The thirteen coefficients, in the order the page lists them. */
+/** The sixteen coefficients, in the order the page lists them. */
 export const COEFFICIENTS: CoefficientInfo[] = [
   { id: 'mult_floor', label: 'Multiple floor', bracket: '0 to cap', what: 'Lowest TVL multiple the calibration may produce.' },
   { id: 'mult_cap', label: 'Multiple cap', bracket: 'floor to 10', what: 'Highest TVL multiple the calibration may produce.' },
@@ -121,13 +137,16 @@ export const COEFFICIENTS: CoefficientInfo[] = [
   { id: 'growth_w', label: 'Growth weight', bracket: '0 to 1', what: 'How much of the seven-day change moves the score.' },
   { id: 'growth_floor', label: 'Growth floor', bracket: '-100 to +100 %', what: 'The worst seven-day change the bracket counts.' },
   { id: 'growth_cap', label: 'Growth cap', bracket: '-100 to +100 %', what: 'The best seven-day change the bracket counts.' },
-  { id: 'maturity_floor', label: 'Maturity floor', bracket: '0 to 1', what: 'The maturity of a protocol listed today.' },
+  { id: 'maturity_floor', label: 'Maturity floor', bracket: '0 to 1', what: 'The maturity of a protocol listed today or with no date.' },
   { id: 'maturity_days', label: 'Maturity horizon', bracket: '1 to 3650 days', what: 'The age at which maturity stops growing.' },
   { id: 'chain_w', label: 'Chain weight', bracket: '0 to 0.2', what: 'The bonus for each extra chain a protocol counts.' },
   { id: 'chain_cap', label: 'Chain cap', bracket: '0 to 20', what: 'The most extra chains that earn the bonus.' },
   { id: 'quality_step', label: 'Quality step', bracket: '0 to 0.2', what: 'The discount for each figure the snapshot is missing.' },
   { id: 'spin_w', label: 'Mirror weight', bracket: '0 to 1', what: 'The discount for a name that marks a version or a wrapped or staked product.' },
   { id: 'sig_digits', label: 'Significant digits', bracket: '1 to 15', what: 'How precisely the board states its estimate.' },
+  { id: 'odds_w', label: 'Odds weight', bracket: '0 to 1', what: 'How much of the TVL band\'s token base rate multiplies the value.' },
+  { id: 'scope_cex', label: 'CEX scope', bracket: '0 to 1', what: 'The scope of an exchange: a CEX is not a launch to farm.' },
+  { id: 'scope_wrap', label: 'Wrapper scope', bracket: '0 to 1', what: 'The scope of a bridge or a liquid staking product.' },
 ];
 
 // ---------------------------------------------------------------- helpers
@@ -159,6 +178,14 @@ export function sigRound(value: number, digits: number): number {
 /** A whole number as grouped digits. */
 export function group(n: number): string {
   return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/** A short dollar label: 5,000,000 as $5M. */
+export function shortUsd(n: number): string {
+  if (n >= 1e9) return '$' + (n / 1e9).toFixed(n >= 1e10 ? 0 : 1).replace(/\.0$/, '') + 'B';
+  if (n >= 1e6) return '$' + (n / 1e6).toFixed(0) + 'M';
+  if (n >= 1e3) return '$' + (n / 1e3).toFixed(0) + 'K';
+  return '$' + Math.round(n);
 }
 
 // ---------------------------------------------------------------- calibration
@@ -206,6 +233,46 @@ function calibrationTable(protocols: SnapshotProtocol[]): CalibrationTable {
   return { global: summary(global), categories };
 }
 
+// ---------------------------------------------------------------- token odds
+
+export interface OddsBand {
+  bucket: number;
+  label: string;
+  live: number;
+  pre: number;
+  odds: number;
+}
+
+/** Quarter-decade TVL band of a protocol: floor(4 x log10(TVL)). */
+function bandOf(tvl: number): number {
+  return Math.floor(Math.log10(Math.max(tvl, 1)) * 4);
+}
+
+/**
+ * The share of the snapshot's protocols in each TVL band that record a token, smoothed by one
+ * live and one pre-token count so a small band cannot claim certainty. This is a base rate of the
+ * snapshot's own population, not a forecast: the page says so.
+ */
+function oddsBands(protocols: SnapshotProtocol[]): OddsBand[] {
+  const counts = new Map<number, { live: number; pre: number }>();
+  for (const p of protocols) {
+    const b = bandOf(p.tvl_usd);
+    const e = counts.get(b) ?? { live: 0, pre: 0 };
+    if (isPreToken(p)) e.pre++;
+    else e.live++;
+    counts.set(b, e);
+  }
+  return [...counts.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([bucket, e]) => ({
+      bucket,
+      label: `${shortUsd(Math.pow(10, bucket / 4))}-${shortUsd(Math.pow(10, (bucket + 1) / 4))}`,
+      live: e.live,
+      pre: e.pre,
+      odds: clamp((e.live + 1) / (e.live + e.pre + 2), 0.05, 0.95),
+    }));
+}
+
 // ---------------------------------------------------------------- the row
 
 export interface RowFlags {
@@ -221,6 +288,10 @@ export interface RowFlags {
   ghost: boolean;
   /** Why the row is a ghost, in words. */
   ghost_reasons: string[];
+  /** The protocol's category is CEX. */
+  cex: boolean;
+  /** The category is one the house's watchlist rule sets aside (bridge, staking). */
+  wrap: boolean;
   /** The protocol whose name this one extends, if any. */
   fork_of: string | null;
   fork_of_slug: string | null;
@@ -234,6 +305,8 @@ export interface RowFactors {
   chains: number;
   quality: number;
   mirror: number;
+  odds: number;
+  scope: number;
 }
 
 export interface Row {
@@ -246,8 +319,14 @@ export interface Row {
   change_7d: number | null;
   age_days: number | null;
   implied_value_usd: number;
+  /** The value before the token odds: what it would be worth if a token issued. */
+  value_if_issued_usd: number;
   low_usd: number;
   high_usd: number;
+  /** The TVL band's base rate that a protocol records a token. */
+  odds: number;
+  /** The band the odds come from, as text. */
+  odds_band: string;
   watch: boolean;
   flags: RowFlags;
   factors: RowFactors;
@@ -271,8 +350,8 @@ export interface ModelInfo {
   coefficient_rows: (CoefficientInfo & { value: number; neutral: number; ablation_shift: number; ablation_moved: number; ablation_top20: number })[];
   calibration: CalibrationTable;
   calibration_used: number;
-  /** The age assumed for a protocol with no listing date: the board's median age. */
-  median_age_days: number;
+  odds_bands: OddsBand[];
+  odds_median: number;
 }
 
 export interface Stats {
@@ -281,6 +360,8 @@ export interface Stats {
   watch_ghosts: number;
   fork_rows: number;
   mirror_rows: number;
+  cex_rows: number;
+  wrap_rows: number;
   above_floor_pre: number;
   watchlist_size: number;
   median_implied: number;
@@ -311,12 +392,15 @@ interface Context {
   floor: number;
   watchlist: Set<string>;
   calib: CalibrationTable;
-  medianAge: number;
+  odds: Map<number, OddsBand>;
   coeffs: Coefficients;
 }
 
 const VERSION_MARK = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 const WRAPPER_WORD = /\b(wrapped|staked|staking)\b/i;
+
+/** Categories the house's watchlist rule sets aside: a bridge or a staking product of a token. */
+const WRAP_CATEGORIES = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC']);
 
 interface ProtoFlags {
   mirror: boolean;
@@ -361,13 +445,25 @@ function multipleFor(category: string, ctx: Context): number {
   return clamp(base, ctx.coeffs.mult_floor, ctx.coeffs.mult_cap);
 }
 
+function oddsFor(tvl: number, ctx: Context): number {
+  return ctx.odds.get(bandOf(tvl))!.odds;
+}
+
+function scopeFor(flags: RowFlags, ctx: Context): number {
+  if (flags.cex) return ctx.coeffs.scope_cex;
+  if (flags.wrap) return ctx.coeffs.scope_wrap;
+  return 1;
+}
+
 function factorsOf(p: SnapshotProtocol, flags: RowFlags, ctx: Context, coeffs: Coefficients): RowFactors {
   const c = coeffs;
   const growthPct = clamp(p.change_7d ?? 0, c.growth_floor, c.growth_cap);
-  const age = p.listed_at === null ? ctx.medianAge : Math.max(0, daysBetween(p.listed_at, ctx.asOf));
+  // A protocol with no listing date gets the floor: the model never assumes an age it cannot show.
+  const age = p.listed_at === null ? 0 : Math.max(0, daysBetween(p.listed_at, ctx.asOf));
   const maturity = c.maturity_floor + Math.min(age, c.maturity_days) / c.maturity_days * (1 - c.maturity_floor);
   const extraChains = Math.min(Math.max((p.chains?.length ?? 0) - 1, 0), c.chain_cap);
   const missing = Number(flags.no_growth) + Number(flags.no_age) + Number(flags.no_chain);
+  const base = oddsFor(p.tvl_usd, ctx);
   return {
     multiple: multipleFor(p.category ?? 'Other', ctx),
     growth: 1 + growthPct / 100 * c.growth_w,
@@ -375,11 +471,13 @@ function factorsOf(p: SnapshotProtocol, flags: RowFlags, ctx: Context, coeffs: C
     chains: 1 + extraChains * c.chain_w,
     quality: Math.pow(1 - c.quality_step, missing),
     mirror: flags.mirror ? c.spin_w : 1,
+    odds: 1 - c.odds_w + c.odds_w * base,
+    scope: scopeFor(flags, ctx),
   };
 }
 
 function rawValue(f: RowFactors, tvl: number): number {
-  return tvl * f.multiple * f.growth * f.maturity * f.chains * f.quality * f.mirror;
+  return tvl * f.multiple * f.growth * f.maturity * f.chains * f.quality * f.mirror * f.odds * f.scope;
 }
 
 interface Scored {
@@ -392,20 +490,20 @@ interface Scored {
 }
 
 /** Score and rank every pre-token protocol under one set of coefficients. */
-function scoreAll(snapshot: Snapshot, flags: Map<string, ProtoFlags>, calib: CalibrationTable, coeffs: Coefficients): Scored[] {
+function scoreAll(snapshot: Snapshot, flags: Map<string, ProtoFlags>, calib: CalibrationTable, bands: OddsBand[], coeffs: Coefficients): Scored[] {
   const pre = snapshot.protocols.filter(isPreToken);
-  const ages = pre.filter((p) => p.listed_at !== null).map((p) => Math.max(0, daysBetween(p.listed_at!, snapshot.as_of))).sort((a, b) => a - b);
   const ctx: Context = {
     asOf: snapshot.as_of,
     floor: snapshot.floor_usd,
     watchlist: new Set(snapshot.watchlist),
     calib,
-    medianAge: ages.length > 0 ? quantile(ages, 0.5) : 365,
+    odds: new Map(bands.map((b) => [b.bucket, b])),
     coeffs,
   };
   const scored: Scored[] = pre.map((p) => {
     const f = flags.get(p.slug)!;
     const reasons: string[] = [];
+    const cat = p.category ?? 'Other';
     const rowFlags: RowFlags = {
       no_growth: p.change_7d === null,
       no_age: p.listed_at === null,
@@ -413,6 +511,8 @@ function scoreAll(snapshot: Snapshot, flags: Map<string, ProtoFlags>, calib: Cal
       mirror: f.mirror,
       ghost: false,
       ghost_reasons: reasons,
+      cex: cat === 'CEX',
+      wrap: WRAP_CATEGORIES.has(cat),
       fork_of: f.fork_of,
       fork_of_slug: f.fork_of_slug,
       fork_of_live: f.fork_of_live,
@@ -442,7 +542,7 @@ function capitalFor(tvl: number): number {
 }
 
 function holdDaysFor(age: number | null): number {
-  if (age === null) return 30;
+  if (age === null) return 45;
   if (age < 180) return 60;
   if (age < 365) return 45;
   return 30;
@@ -465,18 +565,27 @@ function actionFor(p: SnapshotProtocol, capital: number): string {
   return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
 }
 
-/** Six concrete steps with a cost and a time each, 20 to 600 characters. */
+/**
+ * Nine concrete steps with a cost and a time each, 20 to 600 characters: the setup, the first
+ * position, the weekly action, the second position, the hold, the route to a $25k size, the claim
+ * rules and the journal.
+ */
 function farmPlan(p: SnapshotProtocol, age: number | null): string[] {
   const capital = capitalFor(p.tvl_usd);
   const hold = holdDaysFor(age);
   const chain = p.chains && p.chains.length > 0 ? p.chains[0]! : 'its main chain';
+  const gas = capital >= 150 ? 8 : 4;
+  const name = p.name;
   const steps = [
     `Open a fresh wallet that holds only the funds for this farm, and keep its seed phrase offline. Cost: under $3 of gas for the first transaction. Time: 5 minutes.`,
-    `${actionFor(p, capital)} Cost: $${capital} of capital and about $${capital >= 150 ? 8 : 4} of gas. Time: 15 minutes to set up.`,
+    `Read ${name}'s own docs and points page before you deposit: the snapshot records no token for it today, and the page says what counts as activity. Cost: nothing. Time: 15 minutes.`,
+    `Fund the wallet with the ${chain} gas token and $${capital} of USDC. Cost: $${capital} plus a bridge fee if the funds are elsewhere. Time: 20 minutes.`,
+    `${actionFor(p, capital)} Cost: $${capital} of capital and about $${gas} of gas. Time: 15 minutes to set up.`,
     `Make one qualifying action a week on ${chain}, such as a deposit, a borrow, a swap or a vote. Cost: about $2 of gas a week. Time: 10 minutes a week.`,
+    `After 30 days add a second position on the same chain, a borrow against the first deposit or a swap through the same app. Cost: $${Math.max(25, Math.round(capital / 2))} more and $3 of gas. Time: 15 minutes.`,
     `Hold the position at least ${hold} days so the activity falls in more than one snapshot. Cost: the $${capital} stays in the position. Time: ${hold} days.`,
-    `Claim only from the rewards page ${p.name} publishes itself, and never pay to claim. Cost: no fee to check. Time: 10 minutes.`,
-    `Log the wallet, the dates and every fee in a farm journal so the position can be repeated or unwound. Cost: nothing but the journal. Time: 5 minutes.`,
+    `Route to $25k: at each 30-day checkpoint, if TVL holds and the points page is live, add to $1k, then $5k, then $25k; stop at $25k. Cost: up to $25k. Time: 3 to 9 months.`,
+    `Claim only from the rewards page ${name} publishes itself, never pay to claim, and log every date and fee; unwind if TVL falls 30% or a token lists. Cost: no fee to check. Time: 10 minutes a month.`,
   ];
   return steps.map((s) => (s.length > 600 ? `${s.slice(0, 596)}...` : s));
 }
@@ -486,17 +595,19 @@ function farmPlan(p: SnapshotProtocol, age: number | null): string[] {
 export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
   const flags = protoFlags(snapshot.protocols);
   const calib = calibrationTable(snapshot.protocols);
+  const bands = oddsBands(snapshot.protocols);
+  const bandMap = new Map(bands.map((b) => [b.bucket, b]));
   const pre = snapshot.protocols.filter(isPreToken);
   const live = snapshot.protocols.filter((p) => !isPreToken(p));
   const watch = new Set(snapshot.watchlist);
-  const scored = scoreAll(snapshot, flags, calib, MERGE);
+  const scored = scoreAll(snapshot, flags, calib, bands, MERGE);
 
   // Ablation: rebuild the board with one coefficient at its neutral value, then measure the shift.
   const full = new Map(scored.map((s) => [s.p.slug, s.implied]));
   const top20 = new Set(scored.slice(0, 20).map((s) => s.p.slug));
   const ablation = new Map<keyof Coefficients, { shift: number; moved: number; top20: number }>();
   for (const info of COEFFICIENTS) {
-    const ablated = scoreAll(snapshot, flags, calib, { ...MERGE, [info.id]: NEUTRAL[info.id] });
+    const ablated = scoreAll(snapshot, flags, calib, bands, { ...MERGE, [info.id]: NEUTRAL[info.id] });
     const shifts: number[] = [];
     for (const s of ablated) {
       const before = full.get(s.p.slug)!;
@@ -515,6 +626,7 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
     const p25 = used !== null ? used.p25 : calib.global.p25;
     const p75 = used !== null ? used.p75 : calib.global.p75;
     const med = used !== null ? used.median : calib.global.median;
+    const band = bandMap.get(bandOf(s.p.tvl_usd))!;
     return {
       rank: i + 1,
       slug: s.p.slug,
@@ -525,8 +637,11 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
       change_7d: s.p.change_7d,
       age_days: s.age,
       implied_value_usd: s.implied,
+      value_if_issued_usd: sigRound(s.raw / f.odds, MERGE.sig_digits),
       low_usd: sigRound(s.implied * (p25 / med), MERGE.sig_digits),
       high_usd: sigRound(s.implied * (p75 / med), MERGE.sig_digits),
+      odds: band.odds,
+      odds_band: band.label,
       watch: watch.has(s.p.slug),
       flags: s.flags,
       factors: f,
@@ -537,13 +652,14 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
   const total = rows.reduce((a, r) => a + r.implied_value_usd, 0);
   const top10 = rows.slice(0, 10).reduce((a, r) => a + r.implied_value_usd, 0);
   const sorted = rows.map((r) => r.implied_value_usd).sort((a, b) => a - b);
-  const forkSlugs = new Set(rows.filter((r) => r.flags.fork_of_slug !== null).map((r) => r.flags.fork_of_slug!));
   const stats: Stats = {
     top10_share: total > 0 ? top10 / total : 0,
     ghost_rows: rows.filter((r) => r.flags.ghost).length,
     watch_ghosts: rows.filter((r) => r.flags.ghost && r.watch).length,
     fork_rows: rows.filter((r) => r.flags.fork_of_slug !== null).length,
     mirror_rows: rows.filter((r) => r.flags.mirror).length,
+    cex_rows: rows.filter((r) => r.flags.cex).length,
+    wrap_rows: rows.filter((r) => r.flags.wrap).length,
     above_floor_pre: pre.filter((p) => p.tvl_usd >= snapshot.floor_usd).length,
     watchlist_size: snapshot.watchlist.length,
     median_implied: quantile(sorted, 0.5),
@@ -551,10 +667,9 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
     total_implied: total,
   };
 
-  const ages = pre.filter((p) => p.listed_at !== null).map((p) => Math.max(0, daysBetween(p.listed_at!, snapshot.as_of))).sort((a, b) => a - b);
   const model: ModelInfo = {
     version: MODEL_VERSION,
-    formula: 'implied = TVL x multiple x growth x maturity x chains x quality x mirror, each factor bracketed and merged by multiplication, then rounded to 3 significant digits.',
+    formula: 'implied = TVL x multiple x growth x maturity x chains x quality x mirror x odds x scope, each factor bracketed and merged by multiplication, then rounded to 3 significant digits.',
     coefficients: { ...MERGE },
     coefficient_rows: COEFFICIENTS.map((c) => ({
       ...c,
@@ -566,7 +681,8 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
     })),
     calibration: calib,
     calibration_used: calib.categories.filter((c) => c.n >= MERGE.calib_min_n).length,
-    median_age_days: ages.length > 0 ? quantile(ages, 0.5) : 365,
+    odds_bands: bands,
+    odds_median: quantile(rows.map((r) => r.odds).sort((a, b) => a - b), 0.5),
   };
 
   const liveRows: LiveRow[] = live
