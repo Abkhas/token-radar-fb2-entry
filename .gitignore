@@ -1,0 +1,7 @@
+# The kit is the competition's own material, not part of the entry.
+token-radar-01-kit/
+kit.tar.gz
+# Built output and the transcripts bundle are regenerated, not committed.
+out/
+tmp/
+node_modules/

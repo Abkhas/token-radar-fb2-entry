@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Radar - MERGE-1</title>
+<meta name="description" content="A pre-token value radar: every protocol the snapshot records with no token, ranked by one bracketed, calibrated model.">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top" id="top">
+  <a class="brand" href="#">
+    <span class="mark" aria-hidden="true"><i></i></span>
+    <span class="wordmark">TOKEN RADAR</span>
+    <span class="model-tag">MERGE-1</span>
+  </a>
+  <nav class="nav" aria-label="Views">
+    <a href="#" data-nav="board">Board</a>
+    <a href="#view=model" data-nav="model">Model</a>
+    <a href="#view=evidence" data-nav="evidence">Evidence</a>
+  </nav>
+  <span class="snapshot" id="snapshot"></span>
+</header>
+<main id="app" aria-live="polite"></main>
+<footer class="foot">
+  <span>MERGE-1 - one model, every pre-token protocol. An estimate, not a price.</span>
+  <span id="foot-proof"></span>
+</footer>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
