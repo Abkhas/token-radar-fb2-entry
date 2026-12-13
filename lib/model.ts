@@ -1016,9 +1016,10 @@ export interface FarmEconomics {
 }
 
 /**
- * The economics of the plan's own steps: the capital capitalFor picks, the gas of the setup and
- * the weekly actions, a bridge and an unwind fee, the hold holdDaysFor picks, and what that capital
- * would earn elsewhere in the same time at 4% a year. Breakeven is the share of the token that
+ * The economics of the plan's own steps: the capital capitalFor picks, the gas of the wallet
+ * setup, the first position, the weekly actions and the second position, a bridge and an unwind
+ * fee, the hold holdDaysFor picks, and what that capital would earn elsewhere in the same time at
+ * 4% a year. Breakeven is the share of the token that
  * pays those costs at the row's implied value; the 1x and 10x figures are the token value at which
  * a 1% share returns the costs and a 5% share returns ten times them. The net and the verdict price
  * a fixed one-basis-point share: the net is what it earns less the costs, the verdict Launch when
@@ -1027,7 +1028,7 @@ export interface FarmEconomics {
 function farmEconomics(tvl: number, age: number | null, implied: number): FarmEconomics {
   const capital = capitalFor(tvl);
   const hold = holdDaysFor(age);
-  const gas = (capital >= 150 ? 8 : 4) + Math.round((hold / 7) * 2);
+  const gas = (capital >= 150 ? 8 : 4) + 6 + Math.round(hold / 7) * 2;
   const fees = Math.max(2, Math.round(capital * 0.01));
   const opportunity = Math.round(capital * 0.04 * hold / 365 * 100) / 100;
   const cost = capital + gas + fees + opportunity;
@@ -1040,7 +1041,7 @@ function farmEconomics(tvl: number, age: number | null, implied: number): FarmEc
     fees_usd: fees,
     days: hold,
     opportunity_usd: opportunity,
-    breakeven_share: Math.round(share * 1e6) / 1e6,
+    breakeven_share: Math.round(share * 1e10) / 1e10,
     value_for_1x: Math.round(cost / 0.01),
     value_for_10x: Math.round(cost * 10 / 0.05),
     share: FARM_SHARE,
