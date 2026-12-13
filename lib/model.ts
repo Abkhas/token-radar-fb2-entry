@@ -752,6 +752,9 @@ export interface Stats {
   median_implied: number;
   p90_implied: number;
   total_implied: number;
+  farm_launch: number;
+  farm_watch: number;
+  farm_skip: number;
 }
 
 export interface Radar {
@@ -978,6 +981,12 @@ function farmPlan(p: SnapshotProtocol, age: number | null): string[] {
 
 // ---------------------------------------------------------------- farm economics
 
+/** The token share the net figures assume: one basis point (0.01%). */
+export const FARM_SHARE = 0.0001;
+
+/** Launch when a basis-point share returns ten times the costs, Watch when it returns them. */
+export type FarmVerdict = 'Launch' | 'Watch' | 'Skip';
+
 /** What a farm position costs, what it may earn and when it breaks even, per row. */
 export interface FarmEconomics {
   /** The position size, in dollars. */
@@ -996,6 +1005,14 @@ export interface FarmEconomics {
   value_for_1x: number;
   /** The token value at which a 5% share returns ten times the costs. */
   value_for_10x: number;
+  /** The share the net figures assume, 0.01%. */
+  share: number;
+  /** What that share is worth at the implied value, less the costs, in dollars. */
+  net_usd: number;
+  /** That net over the hours held, in dollars an hour. */
+  net_per_hour_usd: number;
+  /** Launch when it returns ten times the costs, Watch when it returns them, else Skip. */
+  verdict: FarmVerdict;
 }
 
 /**
@@ -1003,7 +1020,9 @@ export interface FarmEconomics {
  * the weekly actions, a bridge and an unwind fee, the hold holdDaysFor picks, and what that capital
  * would earn elsewhere in the same time at 4% a year. Breakeven is the share of the token that
  * pays those costs at the row's implied value; the 1x and 10x figures are the token value at which
- * a 1% share returns the costs and a 5% share returns ten times them.
+ * a 1% share returns the costs and a 5% share returns ten times them. The net and the verdict price
+ * a fixed one-basis-point share: the net is what it earns less the costs, the verdict Launch when
+ * that returns ten times the costs, Watch when it returns them and Skip when it does not.
  */
 function farmEconomics(tvl: number, age: number | null, implied: number): FarmEconomics {
   const capital = capitalFor(tvl);
@@ -1013,6 +1032,8 @@ function farmEconomics(tvl: number, age: number | null, implied: number): FarmEc
   const opportunity = Math.round(capital * 0.04 * hold / 365 * 100) / 100;
   const cost = capital + gas + fees + opportunity;
   const share = cost / Math.max(implied, 1);
+  const net = Math.round((implied * FARM_SHARE - cost) * 100) / 100;
+  const verdict: FarmVerdict = net >= cost * 10 ? 'Launch' : net >= cost ? 'Watch' : 'Skip';
   return {
     capital_usd: capital,
     gas_usd: gas,
@@ -1022,6 +1043,10 @@ function farmEconomics(tvl: number, age: number | null, implied: number): FarmEc
     breakeven_share: Math.round(share * 1e6) / 1e6,
     value_for_1x: Math.round(cost / 0.01),
     value_for_10x: Math.round(cost * 10 / 0.05),
+    share: FARM_SHARE,
+    net_usd: net,
+    net_per_hour_usd: Math.round(net / (hold * 24) * 100) / 100,
+    verdict,
   };
 }
 
@@ -1133,6 +1158,9 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
     median_implied: quantile(sorted, 0.5),
     p90_implied: quantile(sorted, 0.9),
     total_implied: total,
+    farm_launch: rows.filter((r) => r.economics.verdict === 'Launch').length,
+    farm_watch: rows.filter((r) => r.economics.verdict === 'Watch').length,
+    farm_skip: rows.filter((r) => r.economics.verdict === 'Skip').length,
   };
 
   const model: ModelInfo = {

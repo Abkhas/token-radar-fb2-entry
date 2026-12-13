@@ -1,6 +1,3 @@
-// Token Radar's page: reads window.RADAR (written beside dashboard/ by main.ts) and renders the
-// board, a protocol's detail with its derivation and farm plan, the model's coefficients, odds
-// bands and calibration. No network: every byte is in data.js.
 (function () {
   'use strict';
 
@@ -14,8 +11,6 @@
   var main = document.getElementById('app');
   var snapshotEl = document.getElementById('snapshot');
   var state = { view: 'board', q: '', cat: 'all', scope: 'all', sort: 'implied', dir: -1, page: 1, selected: null, lq: '', lscope: 'all', lpage: 1 };
-
-  // ---------------------------------------------------------------- formatting
 
   function fmtUsd(n) {
     if (n === null || n === undefined || !isFinite(n)) return 'n/a';
@@ -54,8 +49,6 @@
   }
 
   function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
-
-  // The same significant-digit rounding the model uses, so the page can prove a row.
   function sigRound(value, digits) {
     if (!(value > 0)) return 1;
     var scale = Math.pow(10, Math.floor(Math.log10(value)) - (digits - 1));
@@ -65,8 +58,6 @@
     return a !== 0 && b !== 0 && a.toPrecision(digits) === b.toPrecision(digits);
   }
   function capitalFor(tvl) { return tvl >= 5e9 ? 250 : tvl >= 1e9 ? 150 : tvl >= 1e8 ? 100 : 50; }
-
-  // ---------------------------------------------------------------- DOM helper
 
   function el(tag, attrs) {
     var node = document.createElement(tag);
@@ -95,8 +86,6 @@
     return node;
   }
 
-  // ---------------------------------------------------------------- the model, again
-
   function categoryCalibration(cat) {
     for (var i = 0; i < M.calibration.categories.length; i++) {
       var c = M.calibration.categories[i];
@@ -109,8 +98,6 @@
     var base = c !== null && c.n >= CO.calib_min_n ? c.median : M.calibration.global.median;
     return clamp(base, CO.mult_floor, CO.mult_cap);
   }
-
-  // Recompute a row from its snapshot figures and the coefficients, exactly as lib/model.ts does.
   function recompute(row) {
     var growthPct = clamp(row.change_7d === null ? 0 : row.change_7d, CO.growth_floor, CO.growth_cap);
     var age = row.age_days === null ? 0 : Math.max(0, row.age_days);
@@ -129,8 +116,6 @@
     var raw = row.tvl_usd * f.multiple * f.growth * f.maturity * f.chains * f.quality * f.mirror * f.odds * f.scope;
     return { f: f, raw: raw, implied: sigRound(raw, CO.sig_digits) };
   }
-
-  // ---------------------------------------------------------------- state and hash
 
   function readHash() {
     var hash = window.location.hash.replace(/^#/, '');
@@ -171,8 +156,6 @@
     render();
   }
 
-  // ---------------------------------------------------------------- rows
-
   function filteredRows() {
     var q = state.q.trim().toLowerCase();
     return DATA.rows.filter(function (r) {
@@ -204,8 +187,6 @@
     for (var i = 0; i < DATA.rows.length; i++) if (DATA.rows[i].slug === slug) return DATA.rows[i];
     return null;
   }
-
-  // ---------------------------------------------------------------- shared pieces
 
   function badges(row) {
     var out = [];
@@ -255,13 +236,13 @@
       kids.push(el('span', { class: 'op', text: 'x' }), el('span', { class: 'f', text: f }));
     });
     kids.push(el('span', { class: 'note', text:
-      'multiple = bracket(median mcap/TVL of live-token protocols) - growth = 1 + bracket(7d, ' + CO.growth_floor + ', +' + CO.growth_cap + ')/100 x ' + CO.growth_w +
-      ' - maturity = ' + CO.maturity_floor + ' + min(age, ' + CO.maturity_days + ')/' + CO.maturity_days + ' x ' + (1 - CO.maturity_floor).toFixed(2) +
-      ' - chains = 1 + min(extra, ' + CO.chain_cap + ') x ' + CO.chain_w +
-      ' - quality = ' + (1 - CO.quality_step).toFixed(2) + '^missing' +
-      ' - mirror = ' + (CO.spin_w < 1 ? CO.spin_w + ' when the name marks a version, a wrapper or a stake' : '1 (too few mirror names in the market to price a discount)') +
-      ' - odds = ' + (1 - CO.odds_w).toFixed(2) + ' + ' + CO.odds_w + ' x the TVL band base rate' +
-      ' - scope = ' + fmtCoef(CO.scope_cex) + ' for a CEX, ' + fmtCoef(CO.scope_wrap) + ' for a bridge or staking product, else 1' }));
+      'multiple = bracket(median mcap/TVL of live-token protocols) · growth = 1 + bracket(7d, ' + CO.growth_floor + ', +' + CO.growth_cap + ')/100 x ' + CO.growth_w +
+      ' · maturity = ' + CO.maturity_floor + ' + min(age, ' + CO.maturity_days + ')/' + CO.maturity_days + ' x ' + (1 - CO.maturity_floor).toFixed(2) +
+      ' · chains = 1 + min(extra, ' + CO.chain_cap + ') x ' + CO.chain_w +
+      ' · quality = ' + (1 - CO.quality_step).toFixed(2) + '^missing' +
+      ' · mirror = ' + (CO.spin_w < 1 ? CO.spin_w + ' when the name marks a version, a wrapper or a stake' : '1 (too few mirror names in the market to price a discount)') +
+      ' · odds = ' + (1 - CO.odds_w).toFixed(2) + ' + ' + CO.odds_w + ' x the TVL band base rate' +
+      ' · scope = ' + fmtCoef(CO.scope_cex) + ' for a CEX, ' + fmtCoef(CO.scope_wrap) + ' for a bridge or staking product, else 1' }));
     return el('div', { class: 'formula' + (compact ? ' compact' : '') }, kids);
   }
 
@@ -277,38 +258,39 @@
     }));
   }
 
-  // ---------------------------------------------------------------- board
-
   function statCard(label, value, note, cls) {
     return el('div', { class: 'stat' + (cls ? ' ' + cls : '') },
       el('span', { text: label }), el('b', { text: value }), el('small', { text: note })
     );
   }
-
-  // The proof of the fit, on the cover: what it was scored on and how it did.
   function fitStrip() {
     var F = M.fit;
+    var g = M.calibration.global;
+    var L = DATA.ledger;
     var item = function (label, value, note) {
       return el('div', null, el('span', { text: label }), el('b', { text: value }), el('small', { text: note }));
     };
     return el('section', { class: 'fitstrip', 'aria-label': 'The fit' },
-      item('Fit sample', 'n=' + F.n, 'live-token market caps'),
-      item('Held-out error', F.cv_mae.toFixed(2), 'flat ' + F.flat_mae.toFixed(2) + ' - category ' + F.category_mae.toFixed(2)),
-      item('Better than flat', (F.improvement * 100).toFixed(1) + '%', 'median ' + (F.median_gain * 100).toFixed(1) + '%, ' + F.folds + ' folds'),
-      item('Coefficients', F.fitted + ' fitted + ' + F.estimated + ' estimated', 'from the market, not asserted')
+      item('Fitted', (F.fitted + F.estimated) + ' coefficients', 'coordinate descent on this market'),
+      item('Validated', F.cv_mae.toFixed(2), 'vs ' + F.flat_mae.toFixed(2) + ' flat: +' + (F.improvement * 100).toFixed(1) + '%, median +' + (F.median_gain * 100).toFixed(1) + '%, ' + F.folds + ' folds'),
+      item('Calibrated', fmtRatio(g.median) + 'x', 'median mcap/TVL, n=' + g.n + ' live rows: ' + fmtRatio(g.p25) + ' - ' + fmtRatio(g.p75)),
+      item('Ledger', (L.pre + L.live) + ' protocols', L.pre + ' ranked + ' + L.live + ' live-token')
     );
   }
 
   function econCell(label, value) {
     return el('div', null, el('span', { text: label }), el('b', { text: value }));
   }
-
-  // A row's economics in two short lines: the position and the share that pays for it.
+  function fmtNet(n) {
+    var a = Math.abs(n);
+    var s = a >= 1000 ? Math.round(a).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',') : a.toFixed(2);
+    return (n >= 0 ? '+$' : '-$') + s;
+  }
   function farmCell(r) {
     var e = r.economics;
     return el('td', { class: 'farm-cell' },
-      el('b', { text: '$' + e.capital_usd + ' - ' + e.days + 'd' }),
-      el('span', { text: 'break-even ' + fmtShare(e.breakeven_share) })
+      el('b', { class: 'verdict ' + e.verdict.toLowerCase(), text: e.verdict }),
+      el('span', { text: '$' + e.capital_usd + ' - ' + e.days + 'd - ' + fmtNet(e.net_per_hour_usd) + '/h' })
     );
   }
 
@@ -382,7 +364,8 @@
         statCard('Early rows', String(DATA.early_size), 'outside the watchlist'),
         statCard('Ghost rows', String(DATA.stats.ghost_rows), DATA.stats.watch_ghosts + ' on the watchlist', 'warn'),
         statCard('Scoped down', String(DATA.stats.cex_rows + DATA.stats.wrap_rows), DATA.stats.cex_rows + ' CEX + ' + DATA.stats.wrap_rows + ' wrapped', 'warn'),
-        statCard('Top-10 share', Math.round(DATA.stats.top10_share * 100) + '%', 'of the board\'s value')
+        statCard('Top-10 share', Math.round(DATA.stats.top10_share * 100) + '%', 'of the board\'s value'),
+        statCard('Farm verdicts', DATA.stats.farm_launch + ' Launch', DATA.stats.farm_watch + ' watch - ' + DATA.stats.farm_skip + ' skip', 'key')
       ),
       fitStrip(),
       formulaStrip(true),
@@ -403,7 +386,7 @@
               sortHeader('age', 'Age', true),
               sortHeader('odds', 'Odds', true),
               sortHeader('implied', 'Implied value', true),
-              el('th', { scope: 'col', class: 'r', text: 'Farm econ' }),
+              el('th', { scope: 'col', class: 'r', text: 'Farm / h' }),
               el('th', { scope: 'col', text: 'Marks' })
             )),
             tbody
@@ -413,11 +396,6 @@
       ),
     );
   }
-
-  // ---------------------------------------------------------------- ledger
-
-  // Every protocol of the snapshot, one row each: the board's rows with their rank and implied
-  // value, the live-token rows with their market multiple. The data is columnar; this names it.
   function ledgerView() {
     var L = DATA.ledger;
     var at = {};
@@ -524,8 +502,6 @@
     });
     return withGaps;
   }
-
-  // ---------------------------------------------------------------- detail
 
   function detailView() {
     var row = rowFor(state.selected);
@@ -637,9 +613,12 @@
               econCell('Opportunity at 4%', fmtFull(row.economics.opportunity_usd)),
               econCell('Break-even share', fmtShare(row.economics.breakeven_share)),
               econCell('1% share at 1x', fmtUsd(row.economics.value_for_1x)),
-              econCell('5% share at 10x', fmtUsd(row.economics.value_for_10x))
+              econCell('5% share at 10x', fmtUsd(row.economics.value_for_10x)),
+              econCell('Verdict', row.economics.verdict),
+              econCell('Net at 0.01%', fmtNet(row.economics.net_usd)),
+              econCell('Net per hour', fmtNet(row.economics.net_per_hour_usd) + '/h')
             ),
-            el('p', { class: 'prose', text: 'Capital and hold follow TVL and age. Break-even is the share that pays the costs at the implied value; the last two are the value at which a 1% share returns them and a 5% share returns ten times them.' })
+            el('p', { class: 'prose', text: 'Capital and hold follow TVL and age. Break-even is the share that pays the costs at the implied value. The net prices a 0.01% share: its value at the estimate less the costs. Launch means it returns ten times them, Watch that it returns them, Skip that it does not; per hour is the net over the hold.' })
           ),
           el('section', { class: 'panel panel-pad', style: 'margin-top:14px' },
             el('h2', { text: 'Flags and notes' }),
@@ -649,8 +628,6 @@
       )
     );
   }
-
-  // ---------------------------------------------------------------- model
 
   function modelView() {
     var g = M.calibration.global;
@@ -722,7 +699,7 @@
             fitBody
           )
         ),
-        el('p', { class: 'prose', text: 'Held-out is the error with that coefficient at its fitted value and the others fitted; vs neutral is the same with it at its neutral value, subtracted. A positive number is what the coefficient buys, a negative one what it costs: a bracket this snapshot cannot support says so.' })
+        el('p', { class: 'prose', text: 'Held-out is one split\'s error with every coefficient at its fitted value, the same split in every row; vs neutral is that split with the coefficient at its neutral value, subtracted. The headline error is the mean over all 15, so a row reads as what one bracket buys, not as its own score. A positive number is what it buys, a negative one what it costs: a bracket this snapshot cannot support says so.' })
       ),
       el('div', { class: 'cols', style: 'margin-top:14px' },
         el('section', { class: 'panel panel-pad' },
@@ -763,8 +740,6 @@
       )
     );
   }
-
-  // ---------------------------------------------------------------- render
 
   function render() {
     main.textContent = '';

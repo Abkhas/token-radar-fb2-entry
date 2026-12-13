@@ -1,4 +1,4 @@
-/* Token Radar - a dark scope for a pre-token value radar. One stylesheet, no framework, no network. */
+
 
 :root {
   --bg: #080d0a;
@@ -42,7 +42,7 @@ button, input, select { font: inherit; color: inherit; }
 h1, h2, h3, p { margin: 0; }
 ol, ul { margin: 0; padding: 0; }
 
-/* ---------------------------------------------------------------- top bar */
+
 
 .top {
   position: sticky;
@@ -97,7 +97,7 @@ ol, ul { margin: 0; padding: 0; }
 
 main { padding: 22px 32px 40px; max-width: 1420px; margin: 0 auto; }
 
-/* ---------------------------------------------------------------- board */
+
 
 .lede { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 16px; }
 .lede h1 { font: 600 30px/1.15 var(--sans); letter-spacing: -0.02em; }
@@ -107,7 +107,7 @@ main { padding: 22px 32px 40px; max-width: 1420px; margin: 0 auto; }
 .lede .claim { color: var(--faint); font: 11px/1.5 var(--mono); text-align: right; white-space: nowrap; }
 .lede .claim b { color: var(--warm); font-weight: 600; }
 
-.stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 14px; }
+.stats { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 14px; }
 .stat {
   padding: 10px 13px 11px;
   border: 1px solid var(--line);
@@ -215,6 +215,9 @@ td.num { font: 12.5px/1.3 var(--mono); font-variant-numeric: tabular-nums; white
 td.farm-cell { font: 11px/1.35 var(--mono); color: var(--muted); white-space: nowrap; text-align: right; }
 td.farm-cell b { display: block; color: var(--ink); font-weight: 600; }
 td.farm-cell span { display: block; color: var(--faint); font-size: 10px; }
+td.farm-cell .launch { color: var(--accent); }
+td.farm-cell .watch { color: var(--warm); }
+td.farm-cell .skip { color: var(--faint); }
 td.rank { width: 54px; color: var(--faint); font: 12px/1 var(--mono); font-variant-numeric: tabular-nums; }
 td.rank b { color: var(--muted); font-weight: 600; }
 tr.top10 td.rank b { color: var(--accent); }
@@ -273,7 +276,7 @@ tr.top10 td.rank b { color: var(--accent); }
 .pager button:disabled { opacity: 0.35; cursor: default; }
 .pager .of { color: var(--faint); font: 11px var(--mono); }
 
-/* ---------------------------------------------------------------- detail */
+
 
 .detail-head { display: flex; align-items: flex-start; gap: 18px; margin-bottom: 16px; }
 .back { padding: 6px 10px; border: 1px solid var(--line-2); border-radius: 7px; color: var(--muted); font: 11px/1 var(--mono); white-space: nowrap; }
@@ -364,7 +367,7 @@ table.factors tr.total td.n b { color: var(--accent); }
 .calib span { display: block; color: var(--faint); font: 9.5px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; }
 .calib b { display: block; margin-top: 4px; font: 600 14px/1 var(--mono); }
 
-/* ---------------------------------------------------------------- model & evidence */
+
 
 .formula {
   margin-top: 10px;
