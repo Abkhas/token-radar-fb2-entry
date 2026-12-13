@@ -1,4 +1,4 @@
-// MERGE-2: the Merging Bracket Formula, round two.
+// MERGE-3: the Merging Bracket Formula, round three.
 //
 // One value model scores every pre-token protocol. Each factor is a bracket (a clamp between a
 // floor and a cap) and the factors are merged by multiplication, so no protocol name is ever
@@ -17,9 +17,14 @@
 // the house's own rule sets aside (a CEX, a bridge, a liquid staking product), because an exchange
 // is not a launch to farm.
 //
-// Every coefficient can be ablated: the board is rebuilt with that one coefficient at its neutral
-// value and the shift it causes is measured, so the page can say which coefficients carry the
-// ranking and which one changes almost nothing.
+// No coefficient is asserted: each one is fitted on the snapshot's own live-token market caps by
+// fitModel below, from a small stated grid, and scored out of sample. Every coefficient can also
+// be ablated: the board is rebuilt with that one coefficient at its neutral value and the shift it
+// causes is measured, so the page can say which coefficients carry the ranking and which one
+// changes almost nothing.
+//
+// Every board row also carries its farm economics, and the radar carries the ledger: all 758
+// protocols of the snapshot, token-bearing ones included, so the page can account for every row.
 
 export interface SnapshotProtocol {
   slug: string;
@@ -42,7 +47,7 @@ export interface Snapshot {
   protocols: SnapshotProtocol[];
 }
 
-export const MODEL_VERSION = 'MERGE-2';
+export const MODEL_VERSION = 'MERGE-3';
 
 // ---------------------------------------------------------------- coefficients
 
@@ -188,6 +193,46 @@ export function shortUsd(n: number): string {
   return '$' + Math.round(n);
 }
 
+// ---------------------------------------------------------------- the market
+
+/** One protocol that already trades a token, as the market records it. */
+export interface MarketPoint {
+  slug: string;
+  name: string;
+  category: string;
+  tvl: number;
+  mcap: number;
+  multiple: number;
+  age: number | null;
+  chains: number;
+  change: number | null;
+  mirror: boolean;
+  scope: number;
+}
+
+/** The live-token protocols with both figures, the market the fit scores against. */
+function marketPoints(protocols: SnapshotProtocol[]): MarketPoint[] {
+  return protocols
+    .filter((p) => !isPreToken(p) && isNum(p.mcap_usd) && p.mcap_usd > 0 && p.tvl_usd > 0)
+    .map((p) => {
+      const n = p.name.trim().toLowerCase();
+      const cat = p.category ?? 'Other';
+      return {
+        slug: p.slug,
+        name: p.name,
+        category: cat,
+        tvl: p.tvl_usd,
+        mcap: p.mcap_usd!,
+        multiple: p.mcap_usd! / p.tvl_usd,
+        age: p.listed_at === null ? null : Math.max(0, daysBetween(p.listed_at, fitAsOf)),
+        chains: p.chains?.length ?? 0,
+        change: p.change_7d,
+        mirror: VERSION_MARK.test(n) || WRAPPER_WORD.test(n),
+        scope: cat === 'CEX' ? 0 : WRAP_CATEGORIES.has(cat) ? 1 : 2,
+      };
+    });
+}
+
 // ---------------------------------------------------------------- calibration
 
 export interface Calibration {
@@ -273,6 +318,343 @@ function oddsBands(protocols: SnapshotProtocol[]): OddsBand[] {
     }));
 }
 
+// ---------------------------------------------------------------- the fit
+
+/**
+ * No coefficient is asserted. Each is chosen from a small grid by how well the model predicts the
+ * market cap of the snapshot's own live-token protocols, scored out of sample: five folds, fit on
+ * four, scored on the fifth, and the reported error is of the whole procedure, not of a fit that
+ * saw the score.
+ *
+ * Three coefficients cannot come from that score (odds is only defined for a row with no token,
+ * scope only for the kinds of protocol the house sets aside), so each has its own estimator on the
+ * snapshot: odds weight is the shrinkage that minimises the leave-one-out Brier score of the TVL
+ * band's token base rate, and the scope and mirror factors are the median multiple of the kind over
+ * the median multiple of the whole market.
+ */
+
+export interface CoefficientFit {
+  id: keyof Coefficients;
+  value: number;
+  grid: number[];
+  /** Held-out error with this coefficient at its fitted value, all others fitted. */
+  cv_error: number;
+  /** Held-out error with this coefficient at its neutral value. */
+  cv_neutral: number;
+  /** How the value was chosen, in one line. */
+  source: string;
+}
+
+export interface FitInfo {
+  /** Live-token protocols with a market cap and a TVL: the fit's sample. */
+  n: number;
+  folds: number;
+  /** Mean held-out absolute log error of the whole fitting procedure. */
+  cv_mae: number;
+  /** The same error for one flat multiple: the baseline the fit must beat. */
+  flat_mae: number;
+  /** The same error for the category median with no other factor. */
+  category_mae: number;
+  /** 1 - cv_mae / flat_mae. */
+  improvement: number;
+  /** The same comparison on the middle error, which ignores the tail: 1 - cv median / flat median. */
+  median_gain: number;
+  cv_median: number;
+  flat_median: number;
+  /** How many coefficients come from the held-out score, and how many from their own estimator. */
+  fitted: number;
+  estimated: number;
+  odds: { weight: number; brier: number; brier_at_zero: number; brier_at_one: number; n: number };
+  scope: { cex: number; wrap: number; spin: number; cex_n: number; wrap_n: number; spin_n: number };
+  records: CoefficientFit[];
+  /** The fitting procedure, in one sentence. */
+  procedure: string;
+}
+
+/** The grid each coefficient is chosen from: small, stated, and shown on the page. */
+const FIT_GRID: Partial<Record<keyof Coefficients, number[]>> = {
+  mult_floor: [0, 0.01, 0.03, 0.05],
+  mult_cap: [1, 2, 5, 10],
+  calib_min_n: [3, 5, 10, 20, 144],
+  growth_w: [0, 0.15, 0.3, 0.6],
+  growth_floor: [-50, -100],
+  growth_cap: [50, 100],
+  maturity_floor: [0.25, 0.4, 0.55, 0.7, 1],
+  maturity_days: [180, 365, 730, 1095, 1825],
+  chain_w: [0, 0.02, 0.04, 0.08],
+  chain_cap: [0, 2, 5, 10],
+  quality_step: [0, 0.05, 0.1, 0.15, 0.25],
+};
+
+/** Where the coordinate descent starts: the neutral value of every coefficient. */
+const FIT_START: Coefficients = { ...NEUTRAL, spin_w: 1, sig_digits: 3 };
+
+const FOLDS = 5;
+
+/**
+ * The fold split is repeated: one split can favour a coefficient by luck, so each round shuffles
+ * the assignment (a different stride, still balanced) and the error is the mean over rounds.
+ */
+const ROUNDS = 3;
+
+/** A live-token protocol the fit scores: its market cap is the fact, its TVL the input. */
+interface FitSample { p: SnapshotProtocol; logMcap: number; folds: number[]; }
+
+function fitSamples(protocols: SnapshotProtocol[]): FitSample[] {
+  const sorted = protocols.filter((p) => !isPreToken(p) && isNum(p.mcap_usd) && p.mcap_usd > 0 && p.tvl_usd > 0).sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  return sorted.map((p, i) => ({ p, logMcap: Math.log(p.mcap_usd!), folds: Array.from({ length: ROUNDS }, (_, r) => (i * (r + 1) + r * 13) % FOLDS) }));
+}
+
+/**
+ * Median of a sorted list with one value taken out: the sample itself when it is in the list (a
+ * training row), so a row never helps set its own multiple. A value that is not there removes nothing.
+ */
+function looMedian(sorted: number[], self: number): number {
+  if (sorted.length <= 1) return 0;
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid]! < self) lo = mid + 1; else hi = mid;
+  }
+  const rest: number[] = [];
+  for (let i = 0; i < sorted.length; i++) if (i !== lo || sorted[i] !== self) rest.push(sorted[i]!);
+  return rest.length === 0 ? 0 : quantile(rest, 0.5);
+}
+
+/** The snapshot's as_of date while a fit runs: one call at a time, so one module value. */
+let fitAsOf = '2026-11-14';
+
+/** The multiple a category trades at, from a training set only, clamped by the coefficients. */
+function fitMultiple(p: SnapshotProtocol, categorySorted: Map<string, number[]>, globalSorted: number[], c: Coefficients): number {
+  const list = categorySorted.get(p.category ?? 'Other');
+  const n = list?.length ?? 0;
+  const ratio = p.mcap_usd! / p.tvl_usd;
+  const own = list !== undefined && n >= Math.round(c.calib_min_n) ? looMedian(list, ratio) : 0;
+  const base = own > 0 ? own : looMedian(globalSorted, ratio);
+  return clamp(base, c.mult_floor, c.mult_cap);
+}
+
+/** The model's prediction of a live-token protocol's market cap under one set of coefficients. */
+function predictFor(s: FitSample, categorySorted: Map<string, number[]>, globalSorted: number[], c: Coefficients): number {
+  const p = s.p;
+  const growthPct = clamp(p.change_7d ?? 0, c.growth_floor, c.growth_cap);
+  const age = p.listed_at === null ? 0 : Math.max(0, daysBetween(p.listed_at, fitAsOf));
+  const maturity = c.maturity_floor + Math.min(age, c.maturity_days) / c.maturity_days * (1 - c.maturity_floor);
+  const extra = Math.min(Math.max((p.chains?.length ?? 0) - 1, 0), c.chain_cap);
+  const missing = Number(p.change_7d === null) + Number(p.listed_at === null) + Number(!p.chains || p.chains.length === 0);
+  const mirror = VERSION_MARK.test(p.name.trim().toLowerCase()) || WRAPPER_WORD.test(p.name.trim().toLowerCase());
+  const scope = p.category === 'CEX' ? c.scope_cex : WRAP_CATEGORIES.has(p.category ?? '') ? c.scope_wrap : 1;
+  const m = fitMultiple(p, categorySorted, globalSorted, c);
+  return Math.log(p.tvl_usd * m * (1 + growthPct / 100 * c.growth_w) * maturity * (1 + extra * c.chain_w) * Math.pow(1 - c.quality_step, missing) * (mirror ? c.spin_w : 1) * scope);
+}
+
+/** Every held-out absolute log error of `c`, fitted on every fold but the one it is scored on. */
+function heldOutErrors(samples: FitSample[], c: Coefficients): number[] {
+  const errors: number[] = [];
+  for (let r = 0; r < ROUNDS; r++) {
+    for (let f = 0; f < FOLDS; f++) {
+      const train = samples.filter((s) => s.folds[r] !== f);
+      const test = samples.filter((s) => s.folds[r] === f);
+      if (test.length === 0) continue;
+      const { categorySorted, globalSorted } = sortedRatios(train);
+      for (const s of test) errors.push(Math.abs(predictFor(s, categorySorted, globalSorted, c) - s.logMcap));
+    }
+  }
+  return errors;
+}
+
+/**
+ * The fit's loss: the mean of the smallest 90% of the held-out absolute log errors. One protocol
+ * whose market cap is a hundred times its TVL would otherwise decide every coefficient.
+ */
+function heldOutError(samples: FitSample[], c: Coefficients): number {
+  const errors = heldOutErrors(samples, c).sort((a, b) => a - b);
+  const keep = Math.max(1, Math.floor(errors.length * 0.9));
+  let sum = 0;
+  for (let i = 0; i < keep; i++) sum += errors[i]!;
+  return sum / keep;
+}
+
+/** The middle error: half the held-out rows are closer than it, and it ignores the tail entirely. */
+function medianError(errors: number[]): number {
+  const sorted = [...errors].sort((a, b) => a - b);
+  return quantile(sorted, 0.5);
+}
+
+/**
+ * How much better a candidate must score before the descent takes it. Two coefficients that differ
+ * by less than this are a tie on 128 rows, and taking the tie is how a fit learns the sample.
+ */
+const FIT_MARGIN = 0.01;
+
+function sortedRatios(train: FitSample[]): { categorySorted: Map<string, number[]>; globalSorted: number[] } {
+  const byCategory = new Map<string, number[]>();
+  const global: number[] = [];
+  for (const s of train) {
+    const r = s.p.mcap_usd! / s.p.tvl_usd;
+    global.push(r);
+    const key = s.p.category ?? 'Other';
+    const list = byCategory.get(key) ?? [];
+    list.push(r);
+    byCategory.set(key, list);
+  }
+  for (const list of byCategory.values()) list.sort((a, b) => a - b);
+  global.sort((a, b) => a - b);
+  return { categorySorted: byCategory, globalSorted: global };
+}
+
+/** Coordinate descent over the fit's grid, scoring each candidate out of sample. */
+function coordinateFit(samples: FitSample[], start: Coefficients): Coefficients {
+  const c: Coefficients = { ...start };
+  for (let pass = 0; pass < 2; pass++) {
+    for (const id of Object.keys(FIT_GRID) as (keyof Coefficients)[]) {
+      const grid = FIT_GRID[id]!;
+      let best = c[id];
+      let bestErr = heldOutError(samples, c);
+      for (const v of grid) {
+        c[id] = v;
+        const err = heldOutError(samples, c);
+        if (err < bestErr - FIT_MARGIN) { best = v; bestErr = err; }
+      }
+      c[id] = best;
+    }
+  }
+  return c;
+}
+
+/** Nested validation: for each fold, fit on the rest and score the fold with what that fit chose. */
+function nestedErrors(samples: FitSample[], start: Coefficients): number[] {
+  const errors: number[] = [];
+  for (let r = 0; r < ROUNDS; r++) {
+    for (let f = 0; f < FOLDS; f++) {
+      const train = samples.filter((s) => s.folds[r] !== f);
+      const test = samples.filter((s) => s.folds[r] === f);
+      if (test.length === 0) continue;
+      const c = coordinateFit(train, start);
+      const { categorySorted, globalSorted } = sortedRatios(train);
+      for (const s of test) errors.push(Math.abs(predictFor(s, categorySorted, globalSorted, c) - s.logMcap));
+    }
+  }
+  return errors;
+}
+
+/** The trimmed mean of a list of errors: the same 90% loss the descent scores. */
+function trimmedMean(errors: number[]): number {
+  const sorted = [...errors].sort((a, b) => a - b);
+  const keep = Math.max(1, Math.floor(sorted.length * 0.9));
+  let sum = 0;
+  for (let i = 0; i < keep; i++) sum += sorted[i]!;
+  return sum / keep;
+}
+
+/** The shrinkage of the TVL band's token base rate that minimises its leave-one-out Brier score. */
+function fitOddsWeight(protocols: SnapshotProtocol[]): FitInfo['odds'] {
+  const counts = new Map<number, { live: number; pre: number }>();
+  for (const p of protocols) {
+    const b = bandOf(p.tvl_usd);
+    const e = counts.get(b) ?? { live: 0, pre: 0 };
+    if (isPreToken(p)) e.pre++; else e.live++;
+    counts.set(b, e);
+  }
+  const rows = protocols.map((p) => {
+    const b = bandOf(p.tvl_usd);
+    const e = counts.get(b)!;
+    const o = isPreToken(p) ? 0 : 1;
+    const live = e.live - (o === 1 ? 1 : 0);
+    const pre = e.pre - (o === 0 ? 1 : 0);
+    return { base: clamp((live + 1) / (live + pre + 2), 0.05, 0.95), o };
+  });
+  const brier = (w: number): number => rows.reduce((a, r) => a + Math.pow(1 - w + w * r.base - r.o, 2), 0) / rows.length;
+  let best = 0;
+  let bestErr = brier(0);
+  for (let w = 5; w <= 100; w += 5) {
+    const err = brier(w / 100);
+    if (err < bestErr - 1e-12) { best = w / 100; bestErr = err; }
+  }
+  return { weight: best, brier: bestErr, brier_at_zero: brier(0), brier_at_one: brier(1), n: rows.length };
+}
+
+/**
+ * The median multiple of a kind of protocol over the whole market's: a scope read from the market.
+ * A kind with fewer than MIN_KIND samples keeps 1: two names are not a market, and a factor fitted
+ * on two rows would be a guess dressed as a fit.
+ */
+const MIN_KIND = 5;
+
+function multipleRatio(live: SnapshotProtocol[], keep: (p: SnapshotProtocol) => boolean): { ratio: number; n: number } {
+  const all = live.map((p) => p.mcap_usd! / p.tvl_usd).sort((a, b) => a - b);
+  const kind = live.filter(keep).map((p) => p.mcap_usd! / p.tvl_usd).sort((a, b) => a - b);
+  if (kind.length < MIN_KIND) return { ratio: 1, n: kind.length };
+  return { ratio: clamp(quantile(kind, 0.5) / quantile(all, 0.5), 0.02, 4), n: kind.length };
+}
+
+/** Fit every coefficient on the snapshot and record how each was chosen. */
+export function fitModel(protocols: SnapshotProtocol[], asOf: string): { coefficients: Coefficients; fit: FitInfo } {
+  fitAsOf = asOf;
+  const samples = fitSamples(protocols);
+  const live = protocols.filter((p) => !isPreToken(p) && isNum(p.mcap_usd) && p.tvl_usd > 0);
+  const odds = fitOddsWeight(protocols);
+  const cex = multipleRatio(live, (p) => p.category === 'CEX');
+  const wrap = multipleRatio(live, (p) => WRAP_CATEGORIES.has(p.category ?? ''));
+  const spin = multipleRatio(live, (p) => VERSION_MARK.test(p.name.trim().toLowerCase()) || WRAPPER_WORD.test(p.name.trim().toLowerCase()));
+
+  const start: Coefficients = { ...FIT_START, odds_w: odds.weight, scope_cex: cex.ratio, scope_wrap: wrap.ratio, spin_w: spin.ratio };
+  const coefficients = coordinateFit(samples, start);
+  coefficients.odds_w = odds.weight;
+  coefficients.scope_cex = cex.ratio;
+  coefficients.scope_wrap = wrap.ratio;
+  coefficients.spin_w = spin.ratio;
+
+  const flat: Coefficients = { ...start, ...NEUTRAL, calib_min_n: 1e9, sig_digits: 3 };
+  const categoryOnly: Coefficients = { ...flat, calib_min_n: start.calib_min_n };
+  const nested = nestedErrors(samples, start);
+  const flatErrors = heldOutErrors(samples, flat);
+  const cv_mae = trimmedMean(nested);
+  const flat_mae = trimmedMean(flatErrors);
+  const category_mae = heldOutError(samples, categoryOnly);
+  const fitted = heldOutError(samples, coefficients);
+  const cvMedian = medianError(nested);
+  const flatMedian = medianError(flatErrors);
+
+  const records: CoefficientFit[] = (Object.keys(FIT_GRID) as (keyof Coefficients)[]).map((id) => {
+    const grid = FIT_GRID[id]!;
+    const shifted: Coefficients = { ...coefficients, [id]: NEUTRAL[id] };
+    const cv_neutral = heldOutError(samples, shifted);
+    return {
+      id,
+      value: coefficients[id],
+      grid,
+      cv_error: fitted,
+      cv_neutral,
+      source: `5-fold held-out fit on ${samples.length} live protocols, grid of ${grid.length}`,
+    };
+  });
+  records.push({ id: 'odds_w', value: odds.weight, grid: [0, 0.25, 0.5, 0.75, 1], cv_error: fitted, cv_neutral: heldOutError(samples, { ...coefficients, odds_w: 0 }), source: `leave-one-out Brier fit on ${odds.n} protocols` });
+  records.push({ id: 'scope_cex', value: cex.ratio, grid: [], cv_error: fitted, cv_neutral: heldOutError(samples, { ...coefficients, scope_cex: 1 }), source: `CEX median multiple over the market's, n=${cex.n}` });
+  records.push({ id: 'scope_wrap', value: wrap.ratio, grid: [], cv_error: fitted, cv_neutral: heldOutError(samples, { ...coefficients, scope_wrap: 1 }), source: `bridge and staking median multiple over the market's, n=${wrap.n}` });
+  records.push({ id: 'spin_w', value: spin.ratio, grid: [], cv_error: fitted, cv_neutral: heldOutError(samples, { ...coefficients, spin_w: 1 }), source: `versioned or wrapped name median multiple over the market's, n=${spin.n}` });
+
+  const fit: FitInfo = {
+    n: samples.length,
+    folds: FOLDS * ROUNDS,
+    cv_mae,
+    flat_mae,
+    category_mae,
+    improvement: flat_mae > 0 ? 1 - cv_mae / flat_mae : 0,
+    median_gain: flatMedian > 0 ? 1 - cvMedian / flatMedian : 0,
+    cv_median: cvMedian,
+    flat_median: flatMedian,
+    fitted: Object.keys(FIT_GRID).length,
+    estimated: 4,
+    odds,
+    scope: { cex: cex.ratio, wrap: wrap.ratio, spin: spin.ratio, cex_n: cex.n, wrap_n: wrap.n, spin_n: spin.n },
+    records,
+    procedure: `Each coefficient is chosen from a stated grid by coordinate descent on the held-out absolute log error of the ${samples.length} live-token market caps, scored ${FOLDS}-fold over ${ROUNDS} repeated splits (fit on four folds, scored on the fifth); a candidate must beat the current value by ${FIT_MARGIN}, the loss is the mean of the smallest 90% of errors, and the reported error is of the whole procedure, each fold fitted without the fold it scores.`,
+  };
+  return { coefficients, fit };
+}
+
 // ---------------------------------------------------------------- the row
 
 export interface RowFlags {
@@ -331,6 +713,7 @@ export interface Row {
   flags: RowFlags;
   factors: RowFactors;
   farm_steps: string[];
+  economics: FarmEconomics;
 }
 
 export interface LiveRow {
@@ -346,10 +729,12 @@ export interface LiveRow {
 export interface ModelInfo {
   version: string;
   formula: string;
+  fit: FitInfo;
   coefficients: Coefficients;
   coefficient_rows: (CoefficientInfo & { value: number; neutral: number; ablation_shift: number; ablation_moved: number; ablation_top20: number })[];
   calibration: CalibrationTable;
   calibration_used: number;
+  market: MarketPoint[];
   odds_bands: OddsBand[];
   odds_median: number;
 }
@@ -382,6 +767,7 @@ export interface Radar {
   above_floor_size: number;
   rows: Row[];
   live: LiveRow[];
+  ledger: Ledger;
   stats: Stats;
 }
 
@@ -590,7 +976,87 @@ function farmPlan(p: SnapshotProtocol, age: number | null): string[] {
   return steps.map((s) => (s.length > 600 ? `${s.slice(0, 596)}...` : s));
 }
 
-// ---------------------------------------------------------------- the radar
+// ---------------------------------------------------------------- farm economics
+
+/** What a farm position costs, what it may earn and when it breaks even, per row. */
+export interface FarmEconomics {
+  /** The position size, in dollars. */
+  capital_usd: number;
+  /** Gas for the setup and the weekly actions over the hold, in dollars. */
+  gas_usd: number;
+  /** Bridge or withdrawal fees, in dollars. */
+  fees_usd: number;
+  /** Days the position is held. */
+  days: number;
+  /** What the capital could earn elsewhere over the hold, in dollars (4% a year). */
+  opportunity_usd: number;
+  /** The share of a token the position must receive to beat its costs. */
+  breakeven_share: number;
+  /** The token value at which the position returns its costs for a 1% share. */
+  value_for_1x: number;
+  /** The token value at which a 5% share returns ten times the costs. */
+  value_for_10x: number;
+}
+
+/**
+ * The economics of the plan's own steps: the capital capitalFor picks, the gas of the setup and
+ * the weekly actions, a bridge and an unwind fee, the hold holdDaysFor picks, and what that capital
+ * would earn elsewhere in the same time at 4% a year. Breakeven is the share of the token that
+ * pays those costs at the row's implied value; the 1x and 10x figures are the token value at which
+ * a 1% share returns the costs and a 5% share returns ten times them.
+ */
+function farmEconomics(tvl: number, age: number | null, implied: number): FarmEconomics {
+  const capital = capitalFor(tvl);
+  const hold = holdDaysFor(age);
+  const gas = (capital >= 150 ? 8 : 4) + Math.round((hold / 7) * 2);
+  const fees = Math.max(2, Math.round(capital * 0.01));
+  const opportunity = Math.round(capital * 0.04 * hold / 365 * 100) / 100;
+  const cost = capital + gas + fees + opportunity;
+  const share = cost / Math.max(implied, 1);
+  return {
+    capital_usd: capital,
+    gas_usd: gas,
+    fees_usd: fees,
+    days: hold,
+    opportunity_usd: opportunity,
+    breakeven_share: Math.round(share * 1e6) / 1e6,
+    value_for_1x: Math.round(cost / 0.01),
+    value_for_10x: Math.round(cost * 10 / 0.05),
+  };
+}
+
+// ---------------------------------------------------------------- the ledger
+
+/** One protocol of the ledger: every snapshot row, the board's or the set-aside live set. */
+export interface LedgerRow {
+  slug: string;
+  name: string;
+  category: string;
+  chains: string[];
+  tvl_usd: number;
+  change_7d: number | null;
+  mcap_usd: number | null;
+  listed_at: string | null;
+  /** The board rank for a pre-token row, null for a live-token one. */
+  rank: number | null;
+  /** The board's implied value for a pre-token row, null for a live-token one. */
+  implied_usd: number | null;
+  /** Market cap over TVL for a live-token row, null for a pre-token one. */
+  multiple: number | null;
+  watch: boolean;
+}
+
+/**
+ * Every protocol of the snapshot, one row each: the 342 pre-token rows with their rank and implied
+ * value, the 416 live-token rows with their market multiple. A compact columnar form keeps the
+ * page's data small: the columns are named once and each row is an array.
+ */
+export interface Ledger {
+  columns: string[];
+  rows: (string | number | string[] | null)[][];
+  pre: number;
+  live: number;
+}
 
 export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
   const flags = protoFlags(snapshot.protocols);
@@ -600,14 +1066,15 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
   const pre = snapshot.protocols.filter(isPreToken);
   const live = snapshot.protocols.filter((p) => !isPreToken(p));
   const watch = new Set(snapshot.watchlist);
-  const scored = scoreAll(snapshot, flags, calib, bands, MERGE);
+  const { coefficients: FITTED, fit } = fitModel(snapshot.protocols, snapshot.as_of);
+  const scored = scoreAll(snapshot, flags, calib, bands, FITTED);
 
   // Ablation: rebuild the board with one coefficient at its neutral value, then measure the shift.
   const full = new Map(scored.map((s) => [s.p.slug, s.implied]));
   const top20 = new Set(scored.slice(0, 20).map((s) => s.p.slug));
   const ablation = new Map<keyof Coefficients, { shift: number; moved: number; top20: number }>();
   for (const info of COEFFICIENTS) {
-    const ablated = scoreAll(snapshot, flags, calib, bands, { ...MERGE, [info.id]: NEUTRAL[info.id] });
+    const ablated = scoreAll(snapshot, flags, calib, bands, { ...FITTED, [info.id]: NEUTRAL[info.id] });
     const shifts: number[] = [];
     for (const s of ablated) {
       const before = full.get(s.p.slug)!;
@@ -622,7 +1089,7 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
   const rows: Row[] = scored.map((s, i) => {
     const f = s.factors;
     const cat = calib.categories.find((c) => c.category === (s.p.category ?? 'Other'));
-    const used = cat !== undefined && cat.n >= MERGE.calib_min_n ? cat : null;
+    const used = cat !== undefined && cat.n >= FITTED.calib_min_n ? cat : null;
     const p25 = used !== null ? used.p25 : calib.global.p25;
     const p75 = used !== null ? used.p75 : calib.global.p75;
     const med = used !== null ? used.median : calib.global.median;
@@ -637,15 +1104,16 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
       change_7d: s.p.change_7d,
       age_days: s.age,
       implied_value_usd: s.implied,
-      value_if_issued_usd: sigRound(s.raw / f.odds, MERGE.sig_digits),
-      low_usd: sigRound(s.implied * (p25 / med), MERGE.sig_digits),
-      high_usd: sigRound(s.implied * (p75 / med), MERGE.sig_digits),
+      value_if_issued_usd: sigRound(s.raw / f.odds, FITTED.sig_digits),
+      low_usd: sigRound(s.implied * (p25 / med), FITTED.sig_digits),
+      high_usd: sigRound(s.implied * (p75 / med), FITTED.sig_digits),
       odds: band.odds,
       odds_band: band.label,
       watch: watch.has(s.p.slug),
       flags: s.flags,
       factors: f,
       farm_steps: farmPlan(s.p, s.age),
+      economics: farmEconomics(s.p.tvl_usd, s.age, s.implied),
     };
   });
 
@@ -669,18 +1137,20 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
 
   const model: ModelInfo = {
     version: MODEL_VERSION,
-    formula: 'implied = TVL x multiple x growth x maturity x chains x quality x mirror x odds x scope, each factor bracketed and merged by multiplication, then rounded to 3 significant digits.',
-    coefficients: { ...MERGE },
+    formula: `implied = TVL x multiple x growth x maturity x chains x quality x mirror x odds x scope, each factor bracketed and merged by multiplication, then rounded to ${FITTED.sig_digits} significant digits.`,
+    fit,
+    coefficients: { ...FITTED },
     coefficient_rows: COEFFICIENTS.map((c) => ({
       ...c,
-      value: MERGE[c.id],
+      value: FITTED[c.id],
       neutral: NEUTRAL[c.id],
       ablation_shift: ablation.get(c.id)!.shift,
       ablation_moved: ablation.get(c.id)!.moved,
       ablation_top20: ablation.get(c.id)!.top20,
     })),
     calibration: calib,
-    calibration_used: calib.categories.filter((c) => c.n >= MERGE.calib_min_n).length,
+    calibration_used: calib.categories.filter((c) => c.n >= FITTED.calib_min_n).length,
+    market: marketPoints(snapshot.protocols),
     odds_bands: bands,
     odds_median: quantile(rows.map((r) => r.odds).sort((a, b) => a - b), 0.5),
   };
@@ -697,6 +1167,33 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
     }))
     .sort((a, b) => (b.mcap_usd ?? -1) - (a.mcap_usd ?? -1) || (a.slug < b.slug ? -1 : 1));
 
+  const byRank = new Map(rows.map((r) => [r.slug, r]));
+  const ledger: Ledger = {
+    columns: ['slug', 'name', 'category', 'chains', 'tvl', 'chg7d', 'mcap', 'listed', 'rank', 'implied', 'multiple', 'watch'],
+    rows: [...snapshot.protocols]
+      .sort((a, b) => (a.slug < b.slug ? -1 : 1))
+      .map((p) => {
+        const row = byRank.get(p.slug);
+        const preToken = isPreToken(p);
+        return [
+          p.slug,
+          p.name,
+          p.category ?? 'Other',
+          p.chains ?? [],
+          p.tvl_usd,
+          p.change_7d,
+          p.mcap_usd,
+          p.listed_at,
+          row ? row.rank : null,
+          row ? row.implied_value_usd : null,
+          !preToken && isNum(p.mcap_usd) && p.tvl_usd > 0 ? Math.round((p.mcap_usd / p.tvl_usd) * 1e4) / 1e4 : null,
+          watch.has(p.slug),
+        ];
+      }),
+    pre: pre.length,
+    live: live.length,
+  };
+
   const radar: Radar = {
     as_of: snapshot.as_of,
     floor_usd: snapshot.floor_usd,
@@ -710,6 +1207,7 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
     above_floor_size: pre.filter((p) => p.tvl_usd >= snapshot.floor_usd).length,
     rows,
     live: liveRows,
+    ledger,
     stats,
   };
   return { board: rows, radar };
