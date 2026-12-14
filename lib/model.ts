@@ -1,4 +1,4 @@
-// MERGE-3: the Merging Bracket Formula, round three.
+// MERGE-4: the Merging Bracket Formula, round four.
 //
 // One value model scores every pre-token protocol. Each factor is a bracket (a clamp between a
 // floor and a cap) and the factors are merged by multiplication, so no protocol name is ever
@@ -7,8 +7,10 @@
 //   implied = TVL x multiple x odds x scope
 //
 // multiple is calibrated, not guessed: it is the median market-cap-to-TVL ratio of the snapshot's
-// own protocols that already trade a token, per category when the category has enough of them and
-// otherwise overall, then bracketed. odds is the snapshot's own base rate that a protocol of this
+// own protocols that already trade a token, each category's median shrunk toward the whole
+// market's by the fitted coefficient k, (n x median_cat + k x median_all) / (n + k), then
+// bracketed. A category with few samples keeps mostly the market's median; one with many keeps
+// its own. odds is the snapshot's own base rate that a protocol of this
 // TVL records a token: live / (live + pre) in its TVL band, smoothed. scope discounts a row the
 // house's own rule sets aside (a CEX, a bridge, a liquid staking product), because an exchange is
 // not a launch to farm.
@@ -47,7 +49,7 @@ export interface Snapshot {
   protocols: SnapshotProtocol[];
 }
 
-export const MODEL_VERSION = 'MERGE-3';
+export const MODEL_VERSION = 'MERGE-4';
 
 // ---------------------------------------------------------------- coefficients
 
@@ -57,8 +59,8 @@ export interface Coefficients {
   mult_floor: number;
   /** Cap of the calibrated TVL multiple. */
   mult_cap: number;
-  /** Smallest number of live-token protocols a category needs for its own multiple. */
-  calib_min_n: number;
+  /** Pull of a category's median toward the whole market's: k in (n m_cat + k m_all) / (n + k). */
+  shrink_k: number;
   /** Significant digits the board keeps. */
   sig_digits: number;
   /** How much of the token odds applies: 0 is no weight, 1 is the full base rate. */
@@ -72,7 +74,7 @@ export interface Coefficients {
 export const MERGE: Coefficients = {
   mult_floor: 0.03,
   mult_cap: 1,
-  calib_min_n: 5,
+  shrink_k: 20,
   sig_digits: 3,
   odds_w: 0.85,
   scope_cex: 0.02,
@@ -83,7 +85,7 @@ export const MERGE: Coefficients = {
 export const NEUTRAL: Coefficients = {
   mult_floor: 0,
   mult_cap: 1e9,
-  calib_min_n: 1,
+  shrink_k: 0,
   sig_digits: 15,
   odds_w: 0,
   scope_cex: 1,
@@ -102,7 +104,7 @@ export interface CoefficientInfo {
 export const COEFFICIENTS: CoefficientInfo[] = [
   { id: 'mult_floor', label: 'Multiple floor', bracket: '0 to cap', what: 'Lowest TVL multiple the calibration may produce.' },
   { id: 'mult_cap', label: 'Multiple cap', bracket: 'floor to 10', what: 'Highest TVL multiple the calibration may produce.' },
-  { id: 'calib_min_n', label: 'Calibration minimum', bracket: '1 to 144', what: 'Live-token protocols a category needs before its own median is used.' },
+  { id: 'shrink_k', label: 'Category shrinkage', bracket: '0 to 144', what: 'How far a category median is pulled to the market median: k in (n m_cat + k m_all) / (n + k).' },
   { id: 'sig_digits', label: 'Significant digits', bracket: '1 to 15', what: 'How precisely the board states its estimate.' },
   { id: 'odds_w', label: 'Odds weight', bracket: '0 to 1', what: 'How much of the TVL band\'s token base rate multiplies the value.' },
   { id: 'scope_cex', label: 'CEX scope', bracket: '0 to 1', what: 'The scope of an exchange: a CEX is not a launch to farm.' },
@@ -308,7 +310,7 @@ export interface FitInfo {
   cv_mae: number;
   /** The same error for one flat multiple: the baseline the fit must beat. */
   flat_mae: number;
-  /** The same error for the category median with no other factor. */
+  /** The same error for the category median with the fitted shrink and no odds or scope factor. */
   category_mae: number;
   /** 1 - cv_mae / flat_mae. */
   improvement: number;
@@ -349,7 +351,7 @@ export interface FitInfo {
 const FIT_GRID: Partial<Record<keyof Coefficients, number[]>> = {
   mult_floor: [0, 0.01, 0.03, 0.05],
   mult_cap: [1, 2, 5, 10],
-  calib_min_n: [3, 5, 10, 20, 144],
+  shrink_k: [0, 5, 10, 20, 40],
 };
 
 /** Where the coordinate descent starts: the neutral value of every coefficient. */
@@ -396,8 +398,8 @@ function fitMultiple(p: SnapshotProtocol, categorySorted: Map<string, number[]>,
   const list = categorySorted.get(p.category ?? 'Other');
   const n = list?.length ?? 0;
   const ratio = p.mcap_usd! / p.tvl_usd;
-  const own = list !== undefined && n >= Math.round(c.calib_min_n) ? looMedian(list, ratio) : 0;
-  const base = own > 0 ? own : looMedian(globalSorted, ratio);
+  const marketMedian = looMedian(globalSorted, ratio);
+  const base = n > 0 ? (n * looMedian(list!, ratio) + c.shrink_k * marketMedian) / (n + c.shrink_k) : marketMedian;
   return clamp(base, c.mult_floor, c.mult_cap);
 }
 
@@ -611,8 +613,8 @@ export function fitModel(protocols: SnapshotProtocol[], asOf: string): { coeffic
   coefficients.scope_cex = cex.ratio;
   coefficients.scope_wrap = wrap.ratio;
 
-  const flat: Coefficients = { ...start, ...NEUTRAL, calib_min_n: 1e9, sig_digits: 3 };
-  const categoryOnly: Coefficients = { ...flat, calib_min_n: start.calib_min_n };
+  const flat: Coefficients = { ...start, ...NEUTRAL, shrink_k: 1e9, sig_digits: 3 };
+  const categoryOnly: Coefficients = { ...flat, shrink_k: coefficients.shrink_k };
   const nested = nestedErrors(samples, start);
   const flatErrors = heldOutErrors(samples, flat);
   const cv_mae = trimmedMean(nested);
@@ -861,7 +863,9 @@ export function isPreToken(p: SnapshotProtocol): boolean {
 
 function multipleFor(category: string, ctx: Context): number {
   const cat = ctx.calib.categories.find((c) => c.category === category);
-  const base = cat !== undefined && cat.n >= ctx.coeffs.calib_min_n ? cat.median : ctx.calib.global.median;
+  const n = cat?.n ?? 0;
+  const market = ctx.calib.global.median;
+  const base = n > 0 ? (n * cat!.median + ctx.coeffs.shrink_k * market) / (n + ctx.coeffs.shrink_k) : market;
   return clamp(base, ctx.coeffs.mult_floor, ctx.coeffs.mult_cap);
 }
 
@@ -1130,7 +1134,7 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
   const rows: Row[] = scored.map((s, i) => {
     const f = s.factors;
     const cat = calib.categories.find((c) => c.category === (s.p.category ?? 'Other'));
-    const used = cat !== undefined && cat.n >= FITTED.calib_min_n ? cat : null;
+    const used = cat !== undefined && cat.n > 0 ? cat : null;
     const p25 = used !== null ? used.p25 : calib.global.p25;
     const p75 = used !== null ? used.p75 : calib.global.p75;
     const med = used !== null ? used.median : calib.global.median;
@@ -1194,7 +1198,7 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
       ablation_top20: ablation.get(c.id)!.top20,
     })),
     calibration: calib,
-    calibration_used: calib.categories.filter((c) => c.n >= FITTED.calib_min_n).length,
+    calibration_used: calib.categories.filter((c) => c.n > 0).length,
     market: marketPoints(snapshot.protocols),
     odds_bands: bands,
     odds_median: quantile(rows.map((r) => r.odds).sort((a, b) => a - b), 0.5),
