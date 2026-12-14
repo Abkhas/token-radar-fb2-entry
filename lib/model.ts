@@ -326,8 +326,15 @@ export interface FitInfo {
   fold_max: number;
   /** The same nested procedure on shuffled market caps: what a fit on noise scores. */
   null_mae: number;
+  /** The same on a second shuffle: a null that moves with the seed is not a null. */
+  null_mae_2: number;
   /** 1 - cv_mae / null_mae: how much of the error the fit takes off noise. */
   null_gain: number;
+  /** Bootstrap 90% interval of the improvement, resampling held-out rows in pairs. */
+  improvement_lo: number;
+  improvement_hi: number;
+  /** Share of held-out rows the fit beats the flat multiple on, paired row by row. */
+  paired_wins: number;
   /** How many coefficients come from the held-out score, and how many from their own estimator. */
   fitted: number;
   estimated: number;
@@ -426,9 +433,8 @@ function heldOutErrors(samples: FitSample[], c: Coefficients): number[] {
  * The samples with their market caps shuffled: the labels carry no information, so a fit on them can
  * only score what a flat multiple scores. It is the null the real fit is read against.
  */
-function shuffledLabels(samples: FitSample[]): FitSample[] {
+function shuffledLabels(samples: FitSample[], seed = 20260101): FitSample[] {
   const out = samples.map((s) => ({ ...s }));
-  let seed = 20260101;
   const rand = (): number => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
   for (let i = out.length - 1; i > 0; i--) {
     const j = Math.floor(rand() * (i + 1));
@@ -437,6 +443,32 @@ function shuffledLabels(samples: FitSample[]): FitSample[] {
     out[j]!.logMcap = a;
   }
   return out;
+}
+
+/**
+ * The improvement's interval: resample held-out rows in pairs (the fit's error and the flat
+ * multiple's on the same row), 1 - cv / flat on each draw, and read the 5th and 95th percentiles.
+ * It also counts the rows the fit beats the flat multiple on, which needs no resampling.
+ */
+function bootstrapGain(cv: number[], flat: number[]): { lo: number; hi: number; wins: number } {
+  const n = Math.min(cv.length, flat.length);
+  let wins = 0;
+  for (let i = 0; i < n; i++) if (cv[i]! < flat[i]!) wins++;
+  const gains: number[] = [];
+  let seed = 424242;
+  const rand = (): number => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  for (let b = 0; b < 1000; b++) {
+    let c = 0;
+    let f = 0;
+    for (let i = 0; i < n; i++) {
+      const k = Math.floor(rand() * n);
+      c += cv[k]!;
+      f += flat[k]!;
+    }
+    if (f > 0) gains.push(1 - c / f);
+  }
+  gains.sort((a, b) => a - b);
+  return { lo: gains.length ? quantile(gains, 0.05) : 0, hi: gains.length ? quantile(gains, 0.95) : 0, wins: n > 0 ? wins / n : 0 };
 }
 
 /**
@@ -594,6 +626,8 @@ export function fitModel(protocols: SnapshotProtocol[], asOf: string): { coeffic
   const foldScores = cvFoldLists.map((list, i) => ({ cv: trimmedMean(list), flat: trimmedMean(flatFoldLists[i]!), n: list.length }));
   const foldSorted = foldScores.map((s) => s.cv).sort((a, b) => a - b);
   const null_mae = trimmedMean(nestedErrors(shuffledLabels(samples), start));
+  const null_mae_2 = trimmedMean(nestedErrors(shuffledLabels(samples, 7777), start));
+  const gain = bootstrapGain(nested, flatErrors);
 
   const records: CoefficientFit[] = (Object.keys(FIT_GRID) as (keyof Coefficients)[]).map((id) => {
     const grid = FIT_GRID[id]!;
@@ -629,7 +663,11 @@ export function fitModel(protocols: SnapshotProtocol[], asOf: string): { coeffic
     fold_median: quantile(foldSorted, 0.5),
     fold_max: foldSorted[foldSorted.length - 1] ?? cv_mae,
     null_mae,
+    null_mae_2,
     null_gain: null_mae > 0 ? 1 - cv_mae / null_mae : 0,
+    improvement_lo: gain.lo,
+    improvement_hi: gain.hi,
+    paired_wins: gain.wins,
     fitted: Object.keys(FIT_GRID).length,
     estimated: 3,
     odds,

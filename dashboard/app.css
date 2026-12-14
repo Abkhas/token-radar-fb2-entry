@@ -326,6 +326,18 @@ border-color:var(--accent);color:var(--accent);}
 color:var(--faint);border-style:dashed;}
 .folds{
 display:flex;flex-wrap:wrap;gap:4px;margin-top:8px;}
+.stack{
+display:grid;gap:12px;}
+.farmhead{
+display:flex;align-items:center;justify-content:space-between;gap:10px;}
+.verdict{
+font:600 11px/1 var(--mono);letter-spacing:0.08em;text-transform:uppercase;}
+.verdict.launch{
+color:var(--accent);}
+.verdict.watch{
+color:var(--warm);}
+.verdict.skip{
+color:var(--faint);}
 .formula.compact{
 margin:0 0 10px;padding:9px 13px;font-size:11px;line-height:1.65;}
 .cols{

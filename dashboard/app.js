@@ -10,7 +10,7 @@
 
  var main = document.getElementById('app');
  var snapshotEl = document.getElementById('snapshot');
- var state = { view: 'board', q: '', cat: 'all', scope: 'farm', sort: 'implied', dir: -1, page: 1, selected: null, lq: '', lscope: 'all', lpage: 1 };
+ var state = { view: 'board', q: '', cat: 'all', scope: 'farm', sort: 'implied', dir: -1, page: 1, selected: null, lq: '', lscope: 'all', lpage: 1, fpage: 1 };
 
  function fmtUsd(n) {
   if (n === null || n === undefined || !isFinite(n)) return 'n/a';
@@ -122,6 +122,7 @@
   if (p.get('lq')) state.lq = p.get('lq');
   if (p.get('lscope')) state.lscope = p.get('lscope');
   if (p.get('lpage')) state.lpage = Math.max(1, Number(p.get('lpage')) || 1);
+  if (p.get('fpage')) state.fpage = Math.max(1, Number(p.get('fpage')) || 1);
   if (p.get('p')) state.selected = p.get('p');
  }
  function writeHash() {
@@ -136,6 +137,7 @@
   if (state.lq) p.set('lq', state.lq);
   if (state.lscope !== 'all') p.set('lscope', state.lscope);
   if (state.lpage > 1) p.set('lpage', String(state.lpage));
+  if (state.fpage > 1) p.set('fpage', String(state.fpage));
   if (state.selected) p.set('p', state.selected);
   var next = p.toString();
   window.history.replaceState(null, '', next ? '#' + next : window.location.pathname + window.location.search);
@@ -150,7 +152,7 @@
  function filteredRows() {
   var q = state.q.trim().toLowerCase();
   return DATA.rows.filter(function (r) {
-   if (r.flags.pegged) return false;
+   if (r.flags.pegged && (state.scope === 'farm' || state.scope === 'clean')) return false;
    if (state.scope === 'watch' && !r.watch) return false;
    if (state.scope === 'farm' && (r.flags.cex || r.flags.wrap || r.flags.ghost)) return false;
    if (state.scope === 'clean' && (r.flags.ghost || r.flags.fork_of || r.flags.mirror || r.flags.cex || r.flags.wrap)) return false;
@@ -188,6 +190,7 @@
   if (row.flags.cex) out.push(el('span', { class: 'badge cex', text: 'CEX' }));
   if (row.flags.wrap) out.push(el('span', { class: 'badge wrap', text: 'bridge/stake' }));
   if (row.flags.ghost) out.push(el('span', { class: 'badge ghost', text: 'ghost' }));
+  if (row.flags.pegged) out.push(el('span', { class: 'badge mirror', text: 'pegged' }));
   if (out.length === 0) out.push(el('span', { class: 'badge clean', text: 'clean' }));
   return el('div', { class: 'badges' }, out);
  }
@@ -419,19 +422,19 @@
   }
 
   var pager = pagerFor(page, pages, list.length, function (n) { state.page = n; writeHash(); render(); });
-  var watchOn = DATA.rows.filter(function (r) { return r.watch && !r.flags.pegged; }).length;
+  var watchOn = DATA.rows.filter(function (r) { return r.watch; }).length;
 
   var first = slice[0];
   return el('div', null,
    el('section', { class: 'lede' },
     el('div', null,
      el('h1', null, DATA.board_size + ' pre-token protocols, ', el('em', { text: 'one model' })),
-     el('p', null, 'Every protocol the snapshot records with no token (', el('code', { text: 'gecko_id' }), ' and ', el('code', { text: 'symbol' }), ' both null), scored by ', M.version, ': a TVL multiple calibrated on the protocols that trade, merged with brackets for odds and scope. Growth, age, chains, missing figures and mirror names were tried and the fit gave them weight 0: shown on each row, they do not move its value.')
+     el('p', null, 'Every protocol the snapshot records with no token (', el('code', { text: 'gecko_id' }), ' and ', el('code', { text: 'symbol' }), ' both null), scored by ', M.version, ': a TVL multiple calibrated on the protocols that trade, merged with brackets for odds and scope. Growth, age, chains, missing figures and mirror names are shown, but the fit gave them weight 0.')
     ),
     el('div', { class: 'claim' }, 'ESTIMATE, NOT A PRICE', el('br'), el('b', { text: watchOn + ' / ' + DATA.watchlist_size }), ' watchlist ranked')
    ),
    el('section', { class: 'stats', 'aria-label': 'Headline numbers' },
-    statCard('Watchlist', watchOn + ' / ' + DATA.watchlist_size, 'of the list, ranked', 'key'),
+    statCard('Watchlist', watchOn + ' / ' + DATA.watchlist_size, 'of the list, all ranked', 'key'),
     statCard('Early rows', String(DATA.early_size), 'outside the watchlist'),
     statCard('Ghost rows', String(DATA.stats.ghost_rows), DATA.stats.watch_ghosts + ' on the watchlist, ' + DATA.stats.pegged_rows + ' pegged', 'warn'),
     statCard('Scoped down', String(DATA.stats.cex_rows + DATA.stats.wrap_rows), DATA.stats.cex_rows + ' CEX + ' + DATA.stats.wrap_rows + ' wrapped', 'warn'),
@@ -467,6 +470,36 @@
    ),
   );
  }
+ function farmView() {
+  var pages = Math.max(1, Math.ceil(DATA.rows.length / 6));
+  var page = Math.min(state.fpage, pages);
+  var cards = DATA.rows.slice((page - 1) * 6, page * 6).map(function (r) {
+   var e = r.economics;
+   return el('section', { class: 'panel panel-pad' },
+    el('div', { class: 'farmhead' },
+     el('div', { class: 'name' }, el('b', { text: r.name }), el('span', { class: 'sub', text: '#' + r.rank + ' - ' + r.category + ' - ' + (r.watch ? 'watchlist' : 'early') })),
+     el('b', { class: 'verdict ' + e.verdict.toLowerCase(), text: e.verdict })
+    ),
+    el('div', { class: 'calib' },
+     econCell('Capital', fmtFull(e.capital_usd)), econCell('Gas', fmtFull(e.gas_usd)), econCell('Fees', fmtFull(e.fees_usd)),
+     econCell('Opportunity at 4%', fmtFull(e.opportunity_usd)),
+     econCell('Cost', fmtFull(e.capital_usd + e.gas_usd + e.fees_usd + e.opportunity_usd)),
+     econCell('Break-even share', fmtShare(e.breakeven_share)), econCell('Net at 0.01%', fmtNet(e.net_usd)),
+     econCell('Net per hour', fmtNet(e.net_per_hour_usd) + '/h'), econCell('Hold', e.days + ' days')
+    ),
+    planList(r, true)
+   );
+  });
+  return el('div', null,
+   el('section', { class: 'lede' },
+    el('div', null, el('h1', null, 'Farm desk: ', el('em', { text: 'one plan per row' })), el('p', null, 'Every board row with the steps to farm it, what each costs and how long it takes, and the economics the verdict comes from.')),
+    el('div', { class: 'claim' }, 'PLAN PER ROW', el('br'), el('b', { text: DATA.rows.length + ' rows' }))
+   ),
+   el('div', { class: 'stack' }, cards),
+   pagerFor(page, pages, DATA.rows.length, function (n) { state.fpage = n; writeHash(); render(); })
+  );
+ }
+
  function ledgerView() {
   var L = DATA.ledger;
   var at = {};
@@ -519,7 +552,7 @@
    el('section', { class: 'lede' },
     el('div', null,
      el('h1', null, 'Ledger: all ', el('em', { text: L.pre + L.live + ' protocols' })),
-     el('p', null, 'Every protocol the snapshot records, one row each, so a reader can check the board against the market: the ', L.pre, ' pre-token rows carry a rank and an implied value, the ', L.live, ' live-token rows a market cap and multiple. ', M.calibration.global.n, ' live rows have both and calibrate the multiple; the ', DATA.watchlist_size, ' watchlist slugs are all here, the pegged ones set aside from the board.')
+     el('p', null, 'Every protocol the snapshot records, one row each, so a reader can check the board against the market: the ', L.pre, ' pre-token rows carry a rank and an implied value, the ', L.live, ' live-token rows a market cap and multiple. ', M.calibration.global.n, ' live rows have both and calibrate the multiple; the ', DATA.watchlist_size, ' watchlist slugs are all here and ranked, the pegged ones marked.')
     ),
     el('div', { class: 'claim' }, 'SNAPSHOT ' + DATA.as_of, el('br'), el('b', { text: L.pre + ' pre-token + ' + L.live + ' live' }))
    ),
@@ -598,7 +631,7 @@
 
   var notes = [];
   if (row.watch) notes.push(el('li', null, el('b', { text: 'On the watchlist. ' }), 'The house rule kept it: above the floor, no token recorded, not a wrapped or staked product of one that trades.'));
-  if (row.flags.pegged) notes.push(el('li', null, el('b', { text: 'Pegged name. ' }), 'The name is a fiat coin, so its TVL is a stable asset\'s own supply, not a launch to farm: it is kept in the ledger and set aside from the board.'));
+  if (row.flags.pegged) notes.push(el('li', null, el('b', { text: 'Pegged name. ' }), 'The name is a fiat coin, so its TVL is a stable asset\'s own supply, not a launch to farm: it is kept in the ledger, marked on the board and left out of the farm scope.'));
   if (row.flags.ghost) notes.push(el('li', null, el('b', { text: 'Ghost. ' }), 'The model had to do without: ' + row.flags.ghost_reasons.join(', ') + '. It is ranked on what the snapshot does show, and the missing figures are listed below.'));
   if (row.flags.fork_of) notes.push(el('li', null, el('b', { text: 'Fork name. ' }), 'It extends "', row.flags.fork_of, '"', row.flags.fork_of_live ? ', whose token already trades.' : ', another protocol with no token recorded.', ' Read both before farming: the TVL may be one product under two names.'));
   if (row.flags.mirror) notes.push(el('li', null, el('b', { text: 'Mirror name. ' }), 'The name marks a version or a wrapped or staked product, so its TVL may belong to a token that already trades. The fit priced no discount for it: mirror names carry weight 0.'));
@@ -668,7 +701,7 @@
     el('div', null,
      el('section', { class: 'panel panel-pad' },
       el('h2', null, 'Farm desk ', el('b', { text: 'day by day' })),
-      el('p', { class: 'prose', text: 'The sliders move the schedule, the costs and the verdict together. Launch means the net returns ten times the cost, Watch that it returns it, Skip that it does not; per hour is the net over the hold. The defaults are the row economics: $' + row.economics.capital_usd + ' of capital, ' + row.economics.days + ' days, a 0.01% share.' }),
+      el('p', { class: 'prose', text: 'The sliders move the schedule, costs and verdict together. Launch: net returns ten times the cost; Watch: it returns it; Skip: it does not. Per hour is net over the hold. Defaults are the row economics: $' + row.economics.capital_usd + ' of capital, ' + row.economics.days + ' days, 0.01% share.' }),
       farmDesk(row)
      ),
      el('section', { class: 'panel panel-pad', style: 'margin-top:14px' },
@@ -739,9 +772,12 @@
      econCell('Category medians', F.category_mae.toFixed(4)),
      econCell('Better than flat', (F.improvement * 100).toFixed(1) + '%'),
      econCell('Median gain', (F.median_gain * 100).toFixed(1) + '%'),
+     econCell('Improvement 90%', (F.improvement_lo * 100).toFixed(1) + ' to ' + (F.improvement_hi * 100).toFixed(1) + '%'),
+     econCell('Rows won', Math.round(F.paired_wins * 100) + '%'),
      econCell('Fold wins', F.fold_wins + ' / ' + F.fold_scores.length),
      econCell('Fold error', F.fold_min.toFixed(2) + ' / ' + F.fold_median.toFixed(2) + ' / ' + F.fold_max.toFixed(2)),
      econCell('Shuffled labels', F.null_mae.toFixed(2) + ' (' + (F.null_gain * 100).toFixed(0) + '% below)'),
+     econCell('Second shuffle', F.null_mae_2.toFixed(2)),
      econCell('Coefficients', F.fitted + ' grid + ' + F.estimated + ' estimated + ' + (M.coefficient_rows.length - F.fitted - F.estimated) + ' stated')
     ),
     el('div', { class: 'folds' }, F.fold_scores.map(function (s, i) {
@@ -757,7 +793,7 @@
       fitBody
      )
     ),
-    el('p', { class: 'prose', text: 'Held-out is one split\'s error at the fitted values; vs neutral is the same split with the coefficient neutral, subtracted, so a positive number is what the bracket buys and a negative one what it costs. Fold error is the smallest, middle and largest of the 15 folds, each against a flat multiple on the same rows: fold wins counts the folds the fit beats it on, and the chips are one per fold, green when it wins. Shuffled labels reruns the whole nested procedure on shuffled market caps, so the gap below it is what the fit actually reads.' })
+    el('p', { class: 'prose', text: 'Held-out is one split\'s error at the fitted values; vs neutral subtracts the same split with the coefficient neutral. Fold error is the smallest, middle and largest of the 15 folds, each against a flat multiple on the same rows; the chips are one per fold. Improvement 90% resamples held-out rows in pairs; rows won is the share the fit beats the flat multiple on. Shuffled labels reruns the procedure on shuffled caps, so the gap below it is what the fit reads.' })
    ),
    el('div', { class: 'cols', style: 'margin-top:14px' },
     el('section', { class: 'panel panel-pad' },
@@ -802,7 +838,7 @@
  function render() {
   main.textContent = '';
   snapshotEl.textContent = 'snapshot ' + DATA.as_of + ' - floor $' + Math.round(DATA.floor_usd / 1e6) + 'M';
-  var view = state.selected ? detailView() : state.view === 'model' ? modelView() : state.view === 'ledger' ? ledgerView() : boardView();
+  var view = state.selected ? detailView() : state.view === 'model' ? modelView() : state.view === 'ledger' ? ledgerView() : state.view === 'farm' ? farmView() : boardView();
   main.appendChild(el('div', null, view));
   document.querySelectorAll('[data-nav]').forEach(function (a) {
    var on = a.getAttribute('data-nav') === (state.selected ? 'board' : state.view);
@@ -810,14 +846,14 @@
    else a.removeAttribute('aria-current');
   });
   document.getElementById('foot-proof').textContent = 'board ' + DATA.board_size + ' rows - every row recomputable on its page';
-  document.title = (state.selected ? rowFor(state.selected).name : state.view === 'model' ? 'Model' : state.view === 'ledger' ? 'Ledger' : 'Board') + ' - Token Radar ' + M.version;
+  document.title = (state.selected ? rowFor(state.selected).name : state.view.charAt(0).toUpperCase() + state.view.slice(1)) + ' - Token Radar ' + M.version;
  }
 
  readHash();
- if (state.view !== 'board' && state.view !== 'model' && state.view !== 'ledger') state.view = 'board';
+ if (state.view !== 'board' && state.view !== 'model' && state.view !== 'ledger' && state.view !== 'farm') state.view = 'board';
  render();
  window.addEventListener('hashchange', function () {
-  state = { view: 'board', q: '', cat: 'all', scope: 'farm', sort: 'implied', dir: -1, page: 1, selected: null, lq: '', lscope: 'all', lpage: 1 };
+  state = { view: 'board', q: '', cat: 'all', scope: 'farm', sort: 'implied', dir: -1, page: 1, selected: null, lq: '', lscope: 'all', lpage: 1, fpage: 1 };
   readHash();
   render();
  });
