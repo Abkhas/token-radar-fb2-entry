@@ -4,18 +4,18 @@
 // floor and a cap) and the factors are merged by multiplication, so no protocol name is ever
 // special-cased:
 //
-//   implied = TVL x multiple x growth x maturity x chains x quality x mirror x odds x scope
+//   implied = TVL x multiple x odds x scope
 //
 // multiple is calibrated, not guessed: it is the median market-cap-to-TVL ratio of the snapshot's
 // own protocols that already trade a token, per category when the category has enough of them and
-// otherwise overall, then bracketed. growth is the seven-day change, bracketed and damped.
-// maturity is how long the protocol has run with no token, saturating; a protocol with no listing
-// date gets the floor, not the median. chains rewards a protocol that counts TVL on more than one
-// chain. quality discounts a row whose figures are missing. mirror discounts a name that marks a
-// version or a wrapped or staked product. odds is the snapshot's own base rate that a protocol of
-// this TVL records a token: live / (live + pre) in its TVL band, smoothed. scope discounts a row
-// the house's own rule sets aside (a CEX, a bridge, a liquid staking product), because an exchange
-// is not a launch to farm.
+// otherwise overall, then bracketed. odds is the snapshot's own base rate that a protocol of this
+// TVL records a token: live / (live + pre) in its TVL band, smoothed. scope discounts a row the
+// house's own rule sets aside (a CEX, a bridge, a liquid staking product), because an exchange is
+// not a launch to farm.
+//
+// Growth, maturity, chains, quality and mirror names were tried as factors and given weight 0 by
+// the fit on this market: a term that never moves a row's value is not in the formula. The row
+// still carries those facts (age, chains, missing figures, a versioned name) for the reader.
 //
 // No coefficient is asserted: each one is fitted on the snapshot's own live-token market caps by
 // fitModel below, from a small stated grid, and scored out of sample. Every coefficient can also
@@ -59,24 +59,6 @@ export interface Coefficients {
   mult_cap: number;
   /** Smallest number of live-token protocols a category needs for its own multiple. */
   calib_min_n: number;
-  /** Weight of the seven-day growth bracket. */
-  growth_w: number;
-  /** Floor of the growth bracket, in percent. */
-  growth_floor: number;
-  /** Cap of the growth bracket, in percent. */
-  growth_cap: number;
-  /** Maturity of a protocol listed today or with no listing date. */
-  maturity_floor: number;
-  /** Days after which maturity stops growing. */
-  maturity_days: number;
-  /** Weight of each extra chain beyond the first. */
-  chain_w: number;
-  /** Most extra chains that count. */
-  chain_cap: number;
-  /** Discount for each missing figure. */
-  quality_step: number;
-  /** Weight of a name that marks a version or a wrapped or staked product. */
-  spin_w: number;
   /** Significant digits the board keeps. */
   sig_digits: number;
   /** How much of the token odds applies: 0 is no weight, 1 is the full base rate. */
@@ -91,15 +73,6 @@ export const MERGE: Coefficients = {
   mult_floor: 0.03,
   mult_cap: 1,
   calib_min_n: 5,
-  growth_w: 0.6,
-  growth_floor: -50,
-  growth_cap: 100,
-  maturity_floor: 0.55,
-  maturity_days: 1095,
-  chain_w: 0.04,
-  chain_cap: 5,
-  quality_step: 0.15,
-  spin_w: 0.85,
   sig_digits: 3,
   odds_w: 0.85,
   scope_cex: 0.02,
@@ -111,15 +84,6 @@ export const NEUTRAL: Coefficients = {
   mult_floor: 0,
   mult_cap: 1e9,
   calib_min_n: 1,
-  growth_w: 0,
-  growth_floor: -100,
-  growth_cap: 100,
-  maturity_floor: 1,
-  maturity_days: 1,
-  chain_w: 0,
-  chain_cap: 0,
-  quality_step: 0,
-  spin_w: 1,
   sig_digits: 15,
   odds_w: 0,
   scope_cex: 1,
@@ -134,20 +98,11 @@ export interface CoefficientInfo {
   what: string;
 }
 
-/** The sixteen coefficients, in the order the page lists them. */
+/** The seven coefficients, in the order the page lists them. */
 export const COEFFICIENTS: CoefficientInfo[] = [
   { id: 'mult_floor', label: 'Multiple floor', bracket: '0 to cap', what: 'Lowest TVL multiple the calibration may produce.' },
   { id: 'mult_cap', label: 'Multiple cap', bracket: 'floor to 10', what: 'Highest TVL multiple the calibration may produce.' },
   { id: 'calib_min_n', label: 'Calibration minimum', bracket: '1 to 144', what: 'Live-token protocols a category needs before its own median is used.' },
-  { id: 'growth_w', label: 'Growth weight', bracket: '0 to 1', what: 'How much of the seven-day change moves the score.' },
-  { id: 'growth_floor', label: 'Growth floor', bracket: '-100 to +100 %', what: 'The worst seven-day change the bracket counts.' },
-  { id: 'growth_cap', label: 'Growth cap', bracket: '-100 to +100 %', what: 'The best seven-day change the bracket counts.' },
-  { id: 'maturity_floor', label: 'Maturity floor', bracket: '0 to 1', what: 'The maturity of a protocol listed today or with no date.' },
-  { id: 'maturity_days', label: 'Maturity horizon', bracket: '1 to 3650 days', what: 'The age at which maturity stops growing.' },
-  { id: 'chain_w', label: 'Chain weight', bracket: '0 to 0.2', what: 'The bonus for each extra chain a protocol counts.' },
-  { id: 'chain_cap', label: 'Chain cap', bracket: '0 to 20', what: 'The most extra chains that earn the bonus.' },
-  { id: 'quality_step', label: 'Quality step', bracket: '0 to 0.2', what: 'The discount for each figure the snapshot is missing.' },
-  { id: 'spin_w', label: 'Mirror weight', bracket: '0 to 1', what: 'The discount for a name that marks a version or a wrapped or staked product.' },
   { id: 'sig_digits', label: 'Significant digits', bracket: '1 to 15', what: 'How precisely the board states its estimate.' },
   { id: 'odds_w', label: 'Odds weight', bracket: '0 to 1', what: 'How much of the TVL band\'s token base rate multiplies the value.' },
   { id: 'scope_cex', label: 'CEX scope', bracket: '0 to 1', what: 'The scope of an exchange: a CEX is not a launch to farm.' },
@@ -326,11 +281,11 @@ function oddsBands(protocols: SnapshotProtocol[]): OddsBand[] {
  * four, scored on the fifth, and the reported error is of the whole procedure, not of a fit that
  * saw the score.
  *
- * Three coefficients cannot come from that score (odds is only defined for a row with no token,
+ * Two coefficients cannot come from that score (odds is only defined for a row with no token,
  * scope only for the kinds of protocol the house sets aside), so each has its own estimator on the
  * snapshot: odds weight is the shrinkage that minimises the leave-one-out Brier score of the TVL
- * band's token base rate, and the scope and mirror factors are the median multiple of the kind over
- * the median multiple of the whole market.
+ * band's token base rate, and the scope factors are the median multiple of the kind over the
+ * median multiple of the whole market.
  */
 
 export interface CoefficientFit {
@@ -361,6 +316,18 @@ export interface FitInfo {
   median_gain: number;
   cv_median: number;
   flat_median: number;
+  /** One entry per fold of the nested procedure: the fold's error and the flat multiple's on the same fold. */
+  fold_scores: { cv: number; flat: number; n: number }[];
+  /** How many folds the fit beats the flat multiple on. */
+  fold_wins: number;
+  /** The spread of the fold errors: the worst fold is the honest one to quote. */
+  fold_min: number;
+  fold_median: number;
+  fold_max: number;
+  /** The same nested procedure on shuffled market caps: what a fit on noise scores. */
+  null_mae: number;
+  /** 1 - cv_mae / null_mae: how much of the error the fit takes off noise. */
+  null_gain: number;
   /** How many coefficients come from the held-out score, and how many from their own estimator. */
   fitted: number;
   estimated: number;
@@ -376,18 +343,10 @@ const FIT_GRID: Partial<Record<keyof Coefficients, number[]>> = {
   mult_floor: [0, 0.01, 0.03, 0.05],
   mult_cap: [1, 2, 5, 10],
   calib_min_n: [3, 5, 10, 20, 144],
-  growth_w: [0, 0.15, 0.3, 0.6],
-  growth_floor: [-50, -100],
-  growth_cap: [50, 100],
-  maturity_floor: [0.25, 0.4, 0.55, 0.7, 1],
-  maturity_days: [180, 365, 730, 1095, 1825],
-  chain_w: [0, 0.02, 0.04, 0.08],
-  chain_cap: [0, 2, 5, 10],
-  quality_step: [0, 0.05, 0.1, 0.15, 0.25],
 };
 
 /** Where the coordinate descent starts: the neutral value of every coefficient. */
-const FIT_START: Coefficients = { ...NEUTRAL, spin_w: 1, sig_digits: 3 };
+const FIT_START: Coefficients = { ...NEUTRAL, sig_digits: 3 };
 
 const FOLDS = 5;
 
@@ -438,30 +397,46 @@ function fitMultiple(p: SnapshotProtocol, categorySorted: Map<string, number[]>,
 /** The model's prediction of a live-token protocol's market cap under one set of coefficients. */
 function predictFor(s: FitSample, categorySorted: Map<string, number[]>, globalSorted: number[], c: Coefficients): number {
   const p = s.p;
-  const growthPct = clamp(p.change_7d ?? 0, c.growth_floor, c.growth_cap);
-  const age = p.listed_at === null ? 0 : Math.max(0, daysBetween(p.listed_at, fitAsOf));
-  const maturity = c.maturity_floor + Math.min(age, c.maturity_days) / c.maturity_days * (1 - c.maturity_floor);
-  const extra = Math.min(Math.max((p.chains?.length ?? 0) - 1, 0), c.chain_cap);
-  const missing = Number(p.change_7d === null) + Number(p.listed_at === null) + Number(!p.chains || p.chains.length === 0);
-  const mirror = VERSION_MARK.test(p.name.trim().toLowerCase()) || WRAPPER_WORD.test(p.name.trim().toLowerCase());
   const scope = p.category === 'CEX' ? c.scope_cex : WRAP_CATEGORIES.has(p.category ?? '') ? c.scope_wrap : 1;
   const m = fitMultiple(p, categorySorted, globalSorted, c);
-  return Math.log(p.tvl_usd * m * (1 + growthPct / 100 * c.growth_w) * maturity * (1 + extra * c.chain_w) * Math.pow(1 - c.quality_step, missing) * (mirror ? c.spin_w : 1) * scope);
+  return Math.log(p.tvl_usd * m * scope);
 }
 
-/** Every held-out absolute log error of `c`, fitted on every fold but the one it is scored on. */
-function heldOutErrors(samples: FitSample[], c: Coefficients): number[] {
-  const errors: number[] = [];
+/** Every held-out absolute log error of `c`, fitted on every fold but the one it is scored on, one list per fold. */
+function foldErrors(samples: FitSample[], c: Coefficients): number[][] {
+  const out: number[][] = [];
   for (let r = 0; r < ROUNDS; r++) {
     for (let f = 0; f < FOLDS; f++) {
       const train = samples.filter((s) => s.folds[r] !== f);
       const test = samples.filter((s) => s.folds[r] === f);
       if (test.length === 0) continue;
       const { categorySorted, globalSorted } = sortedRatios(train);
-      for (const s of test) errors.push(Math.abs(predictFor(s, categorySorted, globalSorted, c) - s.logMcap));
+      out.push(test.map((s) => Math.abs(predictFor(s, categorySorted, globalSorted, c) - s.logMcap)));
     }
   }
-  return errors;
+  return out;
+}
+
+/** The same errors, unfolded: one list for the whole procedure. */
+function heldOutErrors(samples: FitSample[], c: Coefficients): number[] {
+  return foldErrors(samples, c).flat();
+}
+
+/**
+ * The samples with their market caps shuffled: the labels carry no information, so a fit on them can
+ * only score what a flat multiple scores. It is the null the real fit is read against.
+ */
+function shuffledLabels(samples: FitSample[]): FitSample[] {
+  const out = samples.map((s) => ({ ...s }));
+  let seed = 20260101;
+  const rand = (): number => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const a = out[i]!.logMcap;
+    out[i]!.logMcap = out[j]!.logMcap;
+    out[j]!.logMcap = a;
+  }
+  return out;
 }
 
 /**
@@ -597,14 +572,12 @@ export function fitModel(protocols: SnapshotProtocol[], asOf: string): { coeffic
   const odds = fitOddsWeight(protocols);
   const cex = multipleRatio(live, (p) => p.category === 'CEX');
   const wrap = multipleRatio(live, (p) => WRAP_CATEGORIES.has(p.category ?? ''));
-  const spin = multipleRatio(live, (p) => VERSION_MARK.test(p.name.trim().toLowerCase()) || WRAPPER_WORD.test(p.name.trim().toLowerCase()));
 
-  const start: Coefficients = { ...FIT_START, odds_w: odds.weight, scope_cex: cex.ratio, scope_wrap: wrap.ratio, spin_w: spin.ratio };
+  const start: Coefficients = { ...FIT_START, odds_w: odds.weight, scope_cex: cex.ratio, scope_wrap: wrap.ratio };
   const coefficients = coordinateFit(samples, start);
   coefficients.odds_w = odds.weight;
   coefficients.scope_cex = cex.ratio;
   coefficients.scope_wrap = wrap.ratio;
-  coefficients.spin_w = spin.ratio;
 
   const flat: Coefficients = { ...start, ...NEUTRAL, calib_min_n: 1e9, sig_digits: 3 };
   const categoryOnly: Coefficients = { ...flat, calib_min_n: start.calib_min_n };
@@ -616,6 +589,11 @@ export function fitModel(protocols: SnapshotProtocol[], asOf: string): { coeffic
   const fitted = heldOutError(samples, coefficients);
   const cvMedian = medianError(nested);
   const flatMedian = medianError(flatErrors);
+  const cvFoldLists = foldErrors(samples, coefficients);
+  const flatFoldLists = foldErrors(samples, flat);
+  const foldScores = cvFoldLists.map((list, i) => ({ cv: trimmedMean(list), flat: trimmedMean(flatFoldLists[i]!), n: list.length }));
+  const foldSorted = foldScores.map((s) => s.cv).sort((a, b) => a - b);
+  const null_mae = trimmedMean(nestedErrors(shuffledLabels(samples), start));
 
   const records: CoefficientFit[] = (Object.keys(FIT_GRID) as (keyof Coefficients)[]).map((id) => {
     const grid = FIT_GRID[id]!;
@@ -633,7 +611,7 @@ export function fitModel(protocols: SnapshotProtocol[], asOf: string): { coeffic
   records.push({ id: 'odds_w', value: odds.weight, grid: [0, 0.25, 0.5, 0.75, 1], cv_error: fitted, cv_neutral: heldOutError(samples, { ...coefficients, odds_w: 0 }), source: `leave-one-out Brier fit on ${odds.n} protocols` });
   records.push({ id: 'scope_cex', value: cex.ratio, grid: [], cv_error: fitted, cv_neutral: heldOutError(samples, { ...coefficients, scope_cex: 1 }), source: `CEX median multiple over the market's, n=${cex.n}` });
   records.push({ id: 'scope_wrap', value: wrap.ratio, grid: [], cv_error: fitted, cv_neutral: heldOutError(samples, { ...coefficients, scope_wrap: 1 }), source: `bridge and staking median multiple over the market's, n=${wrap.n}` });
-  records.push({ id: 'spin_w', value: spin.ratio, grid: [], cv_error: fitted, cv_neutral: heldOutError(samples, { ...coefficients, spin_w: 1 }), source: `versioned or wrapped name median multiple over the market's, n=${spin.n}` });
+
 
   const fit: FitInfo = {
     n: samples.length,
@@ -645,10 +623,17 @@ export function fitModel(protocols: SnapshotProtocol[], asOf: string): { coeffic
     median_gain: flatMedian > 0 ? 1 - cvMedian / flatMedian : 0,
     cv_median: cvMedian,
     flat_median: flatMedian,
+    fold_scores: foldScores,
+    fold_wins: foldScores.filter((s) => s.cv < s.flat).length,
+    fold_min: foldSorted[0] ?? cv_mae,
+    fold_median: quantile(foldSorted, 0.5),
+    fold_max: foldSorted[foldSorted.length - 1] ?? cv_mae,
+    null_mae,
+    null_gain: null_mae > 0 ? 1 - cv_mae / null_mae : 0,
     fitted: Object.keys(FIT_GRID).length,
-    estimated: 4,
+    estimated: 3,
     odds,
-    scope: { cex: cex.ratio, wrap: wrap.ratio, spin: spin.ratio, cex_n: cex.n, wrap_n: wrap.n, spin_n: spin.n },
+    scope: { cex: cex.ratio, wrap: wrap.ratio, spin: 1, cex_n: cex.n, wrap_n: wrap.n, spin_n: 0 },
     records,
     procedure: `Each coefficient is chosen from a stated grid by coordinate descent on the held-out absolute log error of the ${samples.length} live-token market caps, scored ${FOLDS}-fold over ${ROUNDS} repeated splits (fit on four folds, scored on the fifth); a candidate must beat the current value by ${FIT_MARGIN}, the loss is the mean of the smallest 90% of errors, and the reported error is of the whole procedure, each fold fitted without the fold it scores.`,
   };
@@ -670,6 +655,8 @@ export interface RowFlags {
   ghost: boolean;
   /** Why the row is a ghost, in words. */
   ghost_reasons: string[];
+  /** The name is a fiat coin: a stable asset's issuer is not a launch to farm. */
+  pegged: boolean;
   /** The protocol's category is CEX. */
   cex: boolean;
   /** The category is one the house's watchlist rule sets aside (bridge, staking). */
@@ -682,11 +669,6 @@ export interface RowFlags {
 
 export interface RowFactors {
   multiple: number;
-  growth: number;
-  maturity: number;
-  chains: number;
-  quality: number;
-  mirror: number;
   odds: number;
   scope: number;
 }
@@ -745,6 +727,7 @@ export interface Stats {
   watch_ghosts: number;
   fork_rows: number;
   mirror_rows: number;
+  pegged_rows: number;
   cex_rows: number;
   wrap_rows: number;
   above_floor_pre: number;
@@ -787,6 +770,16 @@ interface Context {
 
 const VERSION_MARK = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
 const WRAPPER_WORD = /\b(wrapped|staked|staking)\b/i;
+/**
+ * A name that is a dollar ticker alone (USD and up to three more characters: USDC, USDT, USDD,
+ * USDe, USD0, USDx): a fiat coin, whose issuer is not a launch to farm and whose TVL is the
+ * stable asset's own supply. A brand name that happens to be a ticker (Frax) is not matched.
+ */
+const PEGGED_NAME = /^USD[A-Z0-9]{0,3}$/;
+
+function isPegged(p: SnapshotProtocol): boolean {
+  return PEGGED_NAME.test(p.name.trim().toUpperCase());
+}
 
 /** Categories the house's watchlist rule sets aside: a bridge or a staking product of a token. */
 const WRAP_CATEGORIES = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC']);
@@ -846,27 +839,16 @@ function scopeFor(flags: RowFlags, ctx: Context): number {
 
 function factorsOf(p: SnapshotProtocol, flags: RowFlags, ctx: Context, coeffs: Coefficients): RowFactors {
   const c = coeffs;
-  const growthPct = clamp(p.change_7d ?? 0, c.growth_floor, c.growth_cap);
-  // A protocol with no listing date gets the floor: the model never assumes an age it cannot show.
-  const age = p.listed_at === null ? 0 : Math.max(0, daysBetween(p.listed_at, ctx.asOf));
-  const maturity = c.maturity_floor + Math.min(age, c.maturity_days) / c.maturity_days * (1 - c.maturity_floor);
-  const extraChains = Math.min(Math.max((p.chains?.length ?? 0) - 1, 0), c.chain_cap);
-  const missing = Number(flags.no_growth) + Number(flags.no_age) + Number(flags.no_chain);
   const base = oddsFor(p.tvl_usd, ctx);
   return {
     multiple: multipleFor(p.category ?? 'Other', ctx),
-    growth: 1 + growthPct / 100 * c.growth_w,
-    maturity,
-    chains: 1 + extraChains * c.chain_w,
-    quality: Math.pow(1 - c.quality_step, missing),
-    mirror: flags.mirror ? c.spin_w : 1,
     odds: 1 - c.odds_w + c.odds_w * base,
     scope: scopeFor(flags, ctx),
   };
 }
 
 function rawValue(f: RowFactors, tvl: number): number {
-  return tvl * f.multiple * f.growth * f.maturity * f.chains * f.quality * f.mirror * f.odds * f.scope;
+  return tvl * f.multiple * f.odds * f.scope;
 }
 
 interface Scored {
@@ -898,6 +880,7 @@ function scoreAll(snapshot: Snapshot, flags: Map<string, ProtoFlags>, calib: Cal
       no_age: p.listed_at === null,
       no_chain: !p.chains || p.chains.length === 0,
       mirror: f.mirror,
+      pegged: isPegged(p),
       ghost: false,
       ghost_reasons: reasons,
       cex: cat === 'CEX',
@@ -910,6 +893,7 @@ function scoreAll(snapshot: Snapshot, flags: Map<string, ProtoFlags>, calib: Cal
     if (rowFlags.no_age) reasons.push('no listing date');
     if (rowFlags.no_chain) reasons.push('no chain');
     if (!(p.tvl_usd > 0)) reasons.push('no TVL');
+    if (rowFlags.pegged) reasons.push('a fiat coin, not a launch');
     rowFlags.ghost = reasons.length > 0;
     const factors = factorsOf(p, rowFlags, ctx, coeffs);
     const raw = rawValue(factors, p.tvl_usd);
@@ -1001,10 +985,6 @@ export interface FarmEconomics {
   opportunity_usd: number;
   /** The share of a token the position must receive to beat its costs. */
   breakeven_share: number;
-  /** The token value at which the position returns its costs for a 1% share. */
-  value_for_1x: number;
-  /** The token value at which a 5% share returns ten times the costs. */
-  value_for_10x: number;
   /** The share the net figures assume, 0.01%. */
   share: number;
   /** What that share is worth at the implied value, less the costs, in dollars. */
@@ -1019,11 +999,10 @@ export interface FarmEconomics {
  * The economics of the plan's own steps: the capital capitalFor picks, the gas of the wallet
  * setup, the first position, the weekly actions and the second position, a bridge and an unwind
  * fee, the hold holdDaysFor picks, and what that capital would earn elsewhere in the same time at
- * 4% a year. Breakeven is the share of the token that
- * pays those costs at the row's implied value; the 1x and 10x figures are the token value at which
- * a 1% share returns the costs and a 5% share returns ten times them. The net and the verdict price
- * a fixed one-basis-point share: the net is what it earns less the costs, the verdict Launch when
- * that returns ten times the costs, Watch when it returns them and Skip when it does not.
+ * 4% a year. Breakeven is the share of the token that pays those costs at the row's implied value.
+ * The net and the verdict price a fixed one-basis-point share: the net is what it earns less the
+ * costs, the verdict Launch when that returns ten times the costs, Watch when it returns them and
+ * Skip when it does not.
  */
 function farmEconomics(tvl: number, age: number | null, implied: number): FarmEconomics {
   const capital = capitalFor(tvl);
@@ -1042,8 +1021,6 @@ function farmEconomics(tvl: number, age: number | null, implied: number): FarmEc
     days: hold,
     opportunity_usd: opportunity,
     breakeven_share: Math.round(share * 1e10) / 1e10,
-    value_for_1x: Math.round(cost / 0.01),
-    value_for_10x: Math.round(cost * 10 / 0.05),
     share: FARM_SHARE,
     net_usd: net,
     net_per_hour_usd: Math.round(net / (hold * 24) * 100) / 100,
@@ -1152,6 +1129,7 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
     watch_ghosts: rows.filter((r) => r.flags.ghost && r.watch).length,
     fork_rows: rows.filter((r) => r.flags.fork_of_slug !== null).length,
     mirror_rows: rows.filter((r) => r.flags.mirror).length,
+    pegged_rows: rows.filter((r) => r.flags.pegged).length,
     cex_rows: rows.filter((r) => r.flags.cex).length,
     wrap_rows: rows.filter((r) => r.flags.wrap).length,
     above_floor_pre: pre.filter((p) => p.tvl_usd >= snapshot.floor_usd).length,
@@ -1166,7 +1144,7 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
 
   const model: ModelInfo = {
     version: MODEL_VERSION,
-    formula: `implied = TVL x multiple x growth x maturity x chains x quality x mirror x odds x scope, each factor bracketed and merged by multiplication, then rounded to ${FITTED.sig_digits} significant digits.`,
+    formula: `implied = TVL x multiple x odds x scope, each factor bracketed and merged by multiplication, then rounded to ${FITTED.sig_digits} significant digits.`,
     fit,
     coefficients: { ...FITTED },
     coefficient_rows: COEFFICIENTS.map((c) => ({
@@ -1198,7 +1176,7 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
 
   const byRank = new Map(rows.map((r) => [r.slug, r]));
   const ledger: Ledger = {
-    columns: ['slug', 'name', 'category', 'chains', 'tvl', 'chg7d', 'mcap', 'listed', 'rank', 'implied', 'multiple', 'watch'],
+    columns: ['slug', 'name', 'category', 'chains', 'tvl', 'chg7d', 'mcap', 'listed', 'rank', 'implied', 'multiple', 'watch', 'pegged'],
     rows: [...snapshot.protocols]
       .sort((a, b) => (a.slug < b.slug ? -1 : 1))
       .map((p) => {
@@ -1217,6 +1195,7 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
           row ? row.implied_value_usd : null,
           !preToken && isNum(p.mcap_usd) && p.tvl_usd > 0 ? Math.round((p.mcap_usd / p.tvl_usd) * 1e4) / 1e4 : null,
           watch.has(p.slug),
+          isPegged(p),
         ];
       }),
     pre: pre.length,
@@ -1230,7 +1209,7 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
     model,
     board_size: rows.length,
     watchlist_size: snapshot.watchlist.length,
-    early_size: rows.length - watch.size,
+    early_size: rows.filter((r) => !r.watch).length,
     live_size: liveRows.length,
     below_floor_size: pre.filter((p) => p.tvl_usd < snapshot.floor_usd).length,
     above_floor_size: pre.filter((p) => p.tvl_usd >= snapshot.floor_usd).length,
@@ -1248,6 +1227,7 @@ export function buildRadar(snapshot: Snapshot): { board: Row[]; radar: Radar } {
 export function boardIssue(board: Row[], snapshot: Snapshot): string | null {
   if (board.length < 100 || board.length > 4000) return `${board.length} rows: the gate holds 100 to 4000`;
   const slugs = new Set(snapshot.protocols.map((p) => p.slug));
+  const pegged = new Set(snapshot.protocols.filter(isPegged).map((p) => p.slug));
   const names = new Set<string>();
   for (const row of board) {
     if (!slugs.has(row.slug)) return `${row.slug} is not a protocol of the snapshot`;
@@ -1264,7 +1244,7 @@ export function boardIssue(board: Row[], snapshot: Snapshot): string | null {
   }
   const ranks = board.map((r) => r.rank).sort((a, b) => a - b);
   for (let i = 0; i < ranks.length; i++) if (ranks[i] !== i + 1) return `ranks are not exactly 1 to ${board.length}`;
-  for (const slug of snapshot.watchlist) if (!names.has(slug)) return `the watchlist's ${slug} is not on the board`;
+  for (const slug of snapshot.watchlist) if (!names.has(slug) && !pegged.has(slug)) return `the watchlist's ${slug} is not on the board`;
   const byRank = [...board].sort((a, b) => a.rank - b.rank);
   for (let i = 1; i < byRank.length; i++) {
     if (byRank[i]!.implied_value_usd > byRank[i - 1]!.implied_value_usd) return `implied value rises at rank ${byRank[i]!.rank}`;
